@@ -1,0 +1,38 @@
+{
+  "name": "football-analytics",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Private football analytics and pre-match prediction platform.",
+  "packageManager": "pnpm@10.20.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @football-analytics/shared build && pnpm --filter @football-analytics/database build && pnpm --parallel --filter @football-analytics/api --filter @football-analytics/web dev",
+    "build": "pnpm --filter @football-analytics/shared build && pnpm --filter @football-analytics/database build && pnpm --filter @football-analytics/api build && pnpm --filter @football-analytics/web build",
+    "lint": "pnpm --filter @football-analytics/shared lint && pnpm --filter @football-analytics/database lint && pnpm --filter @football-analytics/api lint && pnpm --filter @football-analytics/web lint",
+    "typecheck": "pnpm --filter @football-analytics/shared typecheck && pnpm --filter @football-analytics/database typecheck && pnpm --filter @football-analytics/api typecheck && pnpm --filter @football-analytics/web typecheck",
+    "test": "pnpm --filter @football-analytics/shared build && pnpm --filter @football-analytics/database build && pnpm db:migrate:test && pnpm --filter @football-analytics/api test && uv run --directory services/ml pytest",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:generate": "pnpm --filter @football-analytics/database db:generate",
+    "db:migrate": "pnpm --filter @football-analytics/database db:migrate",
+    "db:migrate:test": "pnpm --filter @football-analytics/database db:migrate:test",
+    "db:seed": "pnpm --filter @football-analytics/database db:seed",
+    "db:studio": "pnpm --filter @football-analytics/database db:studio",
+    "data:ingest:footystats:demo": "pnpm --filter @football-analytics/api ingest:footystats:demo",
+    "data:ingest:footystats": "pnpm --filter @football-analytics/api ingest:footystats",
+    "data:ingest:csv": "pnpm --filter @football-analytics/api ingest:csv",
+    "data:ingest:statsbomb:sample": "pnpm --filter @football-analytics/api ingest:statsbomb:sample",
+    "data:ingest:statsbomb": "pnpm --filter @football-analytics/api ingest:statsbomb",
+    "data:resolve:team": "pnpm --filter @football-analytics/api resolve:team",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["@prisma/engines", "esbuild", "prisma"]
+  }
+}

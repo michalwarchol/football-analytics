@@ -1,0 +1,47 @@
+{
+  "name": "@football-analytics/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "ingest:footystats:demo": "tsx src/cli/ingest-footystats.ts --demo",
+    "ingest:footystats": "tsx src/cli/ingest-footystats.ts",
+    "ingest:csv": "tsx src/cli/ingest-csv.ts",
+    "ingest:statsbomb:sample": "tsx src/cli/ingest-statsbomb.ts --sample",
+    "ingest:statsbomb": "tsx src/cli/ingest-statsbomb.ts",
+    "resolve:team": "tsx src/cli/resolve-team.ts"
+  },
+  "dependencies": {
+    "@football-analytics/database": "workspace:*",
+    "@football-analytics/shared": "workspace:*",
+    "@nestjs/common": "^12.3.2",
+    "@nestjs/core": "^12.3.2",
+    "@nestjs/platform-express": "^12.3.2",
+    "@nestjs/swagger": "^12.0.5",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "csv-parse": "^6.1.0",
+    "dotenv": "^17.2.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "^12.3.2",
+    "@swc/core": "^1.16.21",
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.9.1",
+    "@types/supertest": "^6.0.3",
+    "supertest": "^7.1.4",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "unplugin-swc": "^2.0.0",
+    "vitest": "^3.2.4"
+  }
+}

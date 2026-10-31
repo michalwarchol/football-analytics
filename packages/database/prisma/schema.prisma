@@ -1,0 +1,435 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// External data provider. Identity is the stable `identifier` slug.
+model DataSource {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  identifier  String   @unique
+  description String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  mappings               ProviderEntityMapping[]
+  rawRecords             RawProviderRecord[]
+  ingestionRuns          DataIngestionRun[]
+  oddsSnapshots          OddsSnapshot[]
+  teamSnapshots          TeamStatisticsSnapshot[]
+  availability           PlayerAvailability[]
+  matchStatistics        MatchStatistics[]
+  playerMatchStatistics  PlayerMatchStatistics[]
+
+  @@index([identifier])
+}
+
+enum CompetitionType {
+  LEAGUE
+  CUP
+  INTERNATIONAL
+  OTHER
+}
+
+model Competition {
+  id        String          @id @default(uuid()) @db.Uuid
+  name      String
+  country   String
+  type      CompetitionType
+  createdAt DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime        @updatedAt @db.Timestamptz(6)
+
+  seasons  Season[]
+  mappings ProviderEntityMapping[]
+
+  @@unique([name, country, type])
+  @@index([country])
+}
+
+/// A competition season. Dates are unknown until a source provides them.
+model Season {
+  id            String    @id @default(uuid()) @db.Uuid
+  competitionId String    @db.Uuid
+  name          String
+  startDate     DateTime? @db.Timestamptz(6)
+  endDate       DateTime? @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
+
+  competition   Competition              @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  matches       Match[]
+  teamSnapshots TeamStatisticsSnapshot[]
+  mappings      ProviderEntityMapping[]
+
+  @@unique([competitionId, name])
+  @@index([competitionId])
+}
+
+enum TeamCategory {
+  SENIOR
+  YOUTH
+  WOMEN
+  NATIONAL
+  OTHER
+}
+
+model Team {
+  id           String        @id @default(uuid()) @db.Uuid
+  name         String
+  shortName    String?
+  country      String?
+  /// Left null when the source did not classify the team. Do not infer it from the name.
+  category     TeamCategory?
+  foundedYear  Int?
+  createdAt    DateTime      @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime      @updatedAt @db.Timestamptz(6)
+
+  homeMatches       Match[]                  @relation("HomeTeam")
+  awayMatches       Match[]                  @relation("AwayTeam")
+  matchStatistics   MatchStatistics[]
+  playerStatistics  PlayerMatchStatistics[]
+  snapshots         TeamStatisticsSnapshot[]
+  availability      PlayerAvailability[]
+  mappings          ProviderEntityMapping[]
+
+  @@index([name])
+  @@index([country])
+}
+
+model Player {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  dateOfBirth DateTime? @db.Date
+  nationality String?
+  position    String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(6)
+
+  matchStatistics PlayerMatchStatistics[]
+  availability    PlayerAvailability[]
+  mappings        ProviderEntityMapping[]
+
+  @@index([name])
+}
+
+/// How precisely `Match.kickoffTime` is known.
+/// Only INSTANT is a verified UTC kickoff. DATE_ONLY is stored at 00:00:00Z.
+/// CLOCK_WITHOUT_ZONE stores the provider clock with a zero UTC offset because the source did not provide a zone.
+/// Training pipelines must not use DATE_ONLY or CLOCK_WITHOUT_ZONE as a prediction cutoff instant.
+enum KickoffPrecision {
+  INSTANT
+  DATE_ONLY
+  CLOCK_WITHOUT_ZONE
+}
+
+enum MatchStatus {
+  SCHEDULED
+  LIVE
+  FINISHED
+  POSTPONED
+  CANCELLED
+  ABANDONED
+  UNKNOWN
+}
+
+model Match {
+  id                String           @id @default(uuid()) @db.Uuid
+  seasonId          String           @db.Uuid
+  homeTeamId        String           @db.Uuid
+  awayTeamId        String           @db.Uuid
+  kickoffTime       DateTime         @db.Timestamptz(6)
+  kickoffPrecision  KickoffPrecision
+  status            MatchStatus
+  homeGoals         Int?
+  awayGoals         Int?
+  venue             String?
+  round             String?
+  createdAt         DateTime         @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime         @updatedAt @db.Timestamptz(6)
+
+  season            Season                  @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  homeTeam          Team                    @relation("HomeTeam", fields: [homeTeamId], references: [id], onDelete: Restrict)
+  awayTeam          Team                    @relation("AwayTeam", fields: [awayTeamId], references: [id], onDelete: Restrict)
+  statistics        MatchStatistics[]
+  playerStatistics  PlayerMatchStatistics[]
+  oddsSnapshots     OddsSnapshot[]
+  mappings          ProviderEntityMapping[]
+
+  /// Fixture identity is season plus home and away team. Kickoff is excluded so a reschedule updates this row.
+  /// A season that plays the same home and away teams more than once is not representable yet.
+  @@unique([seasonId, homeTeamId, awayTeamId])
+  @@index([seasonId])
+  @@index([kickoffTime])
+  @@index([status])
+  @@index([homeTeamId])
+  @@index([awayTeamId])
+}
+
+/// Post-match statistics for one team in one match from one provider.
+/// Null means that provider did not supply the value. Never coerce a missing value to zero.
+/// Another provider's xG is a different row. These rows describe the match itself and must not be features for predicting that same match.
+model MatchStatistics {
+  id                String   @id @default(uuid()) @db.Uuid
+  matchId           String   @db.Uuid
+  teamId            String   @db.Uuid
+  dataSourceId      String   @db.Uuid
+  possession        Decimal? @db.Decimal(5, 2)
+  shots             Int?
+  shotsOnTarget     Int?
+  corners           Int?
+  fouls             Int?
+  yellowCards       Int?
+  redCards          Int?
+  xG                Decimal? @db.Decimal(8, 4)
+  xGA               Decimal? @db.Decimal(8, 4)
+  additionalMetrics Json?
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  match      Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team       Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([matchId, teamId, dataSourceId])
+  @@index([teamId])
+  @@index([dataSourceId])
+}
+
+model PlayerMatchStatistics {
+  id                String   @id @default(uuid()) @db.Uuid
+  playerId          String   @db.Uuid
+  matchId           String   @db.Uuid
+  teamId            String   @db.Uuid
+  dataSourceId      String   @db.Uuid
+  minutesPlayed     Int?
+  goals             Int?
+  assists           Int?
+  shots             Int?
+  expectedGoals     Decimal? @db.Decimal(8, 4)
+  expectedAssists   Decimal? @db.Decimal(8, 4)
+  additionalMetrics Json?
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  match      Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  team       Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, matchId, dataSourceId])
+  @@index([matchId])
+  @@index([teamId])
+  @@index([dataSourceId])
+}
+
+/// Whether a snapshot may be treated as known at a historical prediction cutoff.
+/// UNKNOWN and RECONSTRUCTED must not be used as pre-match features, even when `asOf` is before the cutoff.
+enum HistoricalAvailability {
+  PUBLISHED
+  UNKNOWN
+  RECONSTRUCTED
+}
+
+/// Point-in-time team state. Rows are insert-only: a later import must not overwrite `statistics`.
+/// `asOf` is the instant the statistics describe. It is not the publication time and not the fetch time.
+/// `publishedAt` stays null when the source did not say when the figures were published.
+/// `fetchedAt` is when this application first stored the snapshot.
+model TeamStatisticsSnapshot {
+  id           String                 @id @default(uuid()) @db.Uuid
+  teamId       String                 @db.Uuid
+  seasonId     String                 @db.Uuid
+  asOf         DateTime               @db.Timestamptz(6)
+  /// Start of the window the statistics describe, when the source provides it.
+  periodStart  DateTime?              @db.Timestamptz(6)
+  /// End of the window the statistics describe, when the source provides it.
+  periodEnd    DateTime?              @db.Timestamptz(6)
+  /// Null means the publication time is unknown. Never copy `asOf` or `fetchedAt` into this column.
+  publishedAt  DateTime?              @db.Timestamptz(6)
+  fetchedAt    DateTime               @db.Timestamptz(6)
+  availability HistoricalAvailability @default(UNKNOWN)
+  dataSourceId String                 @db.Uuid
+  statistics   Json                   @db.JsonB
+  createdAt    DateTime               @default(now()) @db.Timestamptz(6)
+
+  team       Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  season     Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([teamId, seasonId, dataSourceId, asOf])
+  @@index([teamId, asOf])
+  @@index([seasonId])
+  @@index([availability])
+}
+
+/// Which part of the match a price refers to.
+enum MarketPeriod {
+  FULL_TIME
+  FIRST_HALF
+  SECOND_HALF
+  EXTRA_TIME
+  UNKNOWN
+}
+
+/// A bookmaker price observed at `capturedAt`.
+/// Insert-only. Re-importing the same observation must not update `decimalOdds`.
+/// When `timingKnown` is false, the provider did not supply a capture time.
+/// `capturedAt` is then the time this application first observed the price and the row must not be treated as a pre-match price.
+/// `line` is null for markets that have no line, such as 1X2 and both-teams-to-score.
+/// Over 1.5 and over 2.5 are different rows. The unique index is SQL `NULLS NOT DISTINCT` because Prisma would treat two null lines as distinct.
+/// `providerMarketId` keeps the source field or market id and is not part of the identity.
+model OddsSnapshot {
+  id               String       @id @default(uuid()) @db.Uuid
+  matchId          String       @db.Uuid
+  bookmaker        String
+  /// Normalized market, for example `1x2`, `totals`, or `btts`.
+  market           String
+  period           MarketPeriod
+  line             Decimal?     @db.Decimal(8, 2)
+  providerMarketId String?
+  selection        String
+  decimalOdds      Decimal      @db.Decimal(10, 4)
+  capturedAt       DateTime     @db.Timestamptz(6)
+  timingKnown      Boolean
+  dataSourceId     String       @db.Uuid
+  createdAt        DateTime     @default(now()) @db.Timestamptz(6)
+
+  match      Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@index([matchId, capturedAt])
+  @@index([market, period, selection])
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  INJURED
+  SUSPENDED
+  DOUBTFUL
+  INELIGIBLE
+  UNKNOWN
+}
+
+/// `observedAt` is when the information became known.
+/// `effectiveFrom` / `effectiveTo` is when the absence applies.
+/// A pre-match feature may use a row only when `observedAt` is before the prediction cutoff.
+model PlayerAvailability {
+  id           String             @id @default(uuid()) @db.Uuid
+  playerId     String             @db.Uuid
+  teamId       String             @db.Uuid
+  status       AvailabilityStatus
+  reason       String?
+  effectiveFrom DateTime          @db.Timestamptz(6)
+  effectiveTo   DateTime?         @db.Timestamptz(6)
+  observedAt    DateTime          @db.Timestamptz(6)
+  dataSourceId  String            @db.Uuid
+  createdAt     DateTime          @default(now()) @db.Timestamptz(6)
+
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  team       Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, teamId, dataSourceId, status, effectiveFrom, observedAt])
+  @@index([playerId, observedAt])
+  @@index([teamId, effectiveFrom])
+}
+
+enum ProviderEntityType {
+  COMPETITION
+  SEASON
+  TEAM
+  PLAYER
+  MATCH
+}
+
+/// Categories for preserved payloads. This is intentionally separate from `ProviderEntityType`.
+enum RawRecordCategory {
+  COMPETITION
+  SEASON
+  TEAM
+  PLAYER
+  MATCH
+  STATISTICS
+  ODDS
+  AVAILABILITY
+  OTHER
+}
+
+/// Maps one external identifier to exactly one internal row.
+/// Exactly one foreign key is set. That rule is enforced by a SQL check in the migration.
+model ProviderEntityMapping {
+  id            String             @id @default(uuid()) @db.Uuid
+  dataSourceId  String             @db.Uuid
+  entityType    ProviderEntityType
+  externalId    String
+  competitionId String?            @db.Uuid
+  seasonId      String?            @db.Uuid
+  teamId        String?            @db.Uuid
+  playerId      String?            @db.Uuid
+  matchId       String?            @db.Uuid
+  createdAt     DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt     DateTime           @updatedAt @db.Timestamptz(6)
+
+  dataSource  DataSource   @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  competition Competition? @relation(fields: [competitionId], references: [id], onDelete: Restrict)
+  season      Season?      @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  team        Team?        @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  player      Player?      @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  match       Match?       @relation(fields: [matchId], references: [id], onDelete: Restrict)
+
+  @@unique([dataSourceId, entityType, externalId])
+  @@index([entityType, externalId])
+}
+
+/// Preserved provider payload. A changed checksum inserts a new row so older payloads stay available for reprocessing.
+/// `category` is not a provider-entity mapping type. Statistics, odds, and availability payloads can be stored without a mapping row.
+model RawProviderRecord {
+  id              String            @id @default(uuid()) @db.Uuid
+  dataSourceId    String            @db.Uuid
+  category        RawRecordCategory
+  externalId      String
+  payload         Json              @db.JsonB
+  fetchedAt       DateTime          @db.Timestamptz(6)
+  sourceUpdatedAt DateTime?         @db.Timestamptz(6)
+  checksum        String
+  createdAt       DateTime          @default(now()) @db.Timestamptz(6)
+
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([dataSourceId, category, externalId, checksum], map: "RawProviderRecord_payload_checksum_key")
+  @@index([dataSourceId, category, externalId], map: "RawProviderRecord_source_category_external_idx")
+  @@index([fetchedAt])
+}
+
+enum IngestionStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  PARTIAL
+}
+
+model DataIngestionRun {
+  id               String          @id @default(uuid()) @db.Uuid
+  dataSourceId     String          @db.Uuid
+  status           IngestionStatus
+  startedAt        DateTime        @default(now()) @db.Timestamptz(6)
+  completedAt      DateTime?       @db.Timestamptz(6)
+  processedRecords Int             @default(0)
+  insertedRecords  Int             @default(0)
+  updatedRecords   Int             @default(0)
+  skippedRecords   Int             @default(0)
+  failedRecords    Int             @default(0)
+  errorMessage     String?
+  summary          Json?           @db.JsonB
+  createdAt        DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime        @updatedAt @db.Timestamptz(6)
+
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@index([dataSourceId, startedAt])
+  @@index([status])
+}

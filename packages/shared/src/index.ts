@@ -1,0 +1,146 @@
+export type MatchStatus =
+  | "SCHEDULED"
+  | "LIVE"
+  | "FINISHED"
+  | "POSTPONED"
+  | "CANCELLED"
+  | "ABANDONED"
+  | "UNKNOWN";
+
+export type CompetitionType = "LEAGUE" | "CUP" | "INTERNATIONAL" | "OTHER";
+
+export type IngestionStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL";
+
+export interface Page<T> {
+  data: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
+export interface CompetitionSummary {
+  id: string;
+  name: string;
+  country: string;
+  type: CompetitionType;
+  seasonCount: number;
+  seasons: Array<{ id: string; name: string }>;
+}
+
+export interface SeasonSummary {
+  id: string;
+  competitionId: string;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  matchCount: number;
+}
+
+export interface TeamSummary {
+  id: string;
+  name: string;
+  shortName: string | null;
+  country: string | null;
+  foundedYear: number | null;
+}
+
+export interface TeamDetail extends TeamSummary {
+  matchCount: number;
+}
+
+export interface MatchListItem {
+  id: string;
+  kickoffTime: string;
+  kickoffPrecision: "INSTANT" | "DATE_ONLY" | "CLOCK_WITHOUT_ZONE";
+  status: MatchStatus;
+  homeGoals: number | null;
+  awayGoals: number | null;
+  venue: string | null;
+  round: string | null;
+  competition: {
+    id: string;
+    name: string;
+    country: string;
+  };
+  season: {
+    id: string;
+    name: string;
+  };
+  homeTeam: {
+    id: string;
+    name: string;
+  };
+  awayTeam: {
+    id: string;
+    name: string;
+  };
+}
+
+export interface MatchStatistic {
+  teamId: string;
+  teamName: string;
+  dataSourceId: string;
+  dataSourceIdentifier: string;
+  possession: number | null;
+  shots: number | null;
+  shotsOnTarget: number | null;
+  corners: number | null;
+  fouls: number | null;
+  yellowCards: number | null;
+  redCards: number | null;
+  xG: number | null;
+  xGA: number | null;
+}
+
+export interface MatchDetail extends MatchListItem {
+  statistics: MatchStatistic[];
+  oddsSnapshotCount: number;
+}
+
+export interface DataSourceSummary {
+  id: string;
+  name: string;
+  identifier: string;
+  description: string | null;
+  ingestionRunCount: number;
+  lastRun: IngestionRunSummary | null;
+}
+
+export interface IngestionRunSummary {
+  id: string;
+  dataSourceId: string;
+  dataSourceIdentifier: string;
+  dataSourceName: string;
+  status: IngestionStatus;
+  startedAt: string;
+  completedAt: string | null;
+  processedRecords: number;
+  insertedRecords: number;
+  updatedRecords: number;
+  skippedRecords: number;
+  failedRecords: number;
+  errorMessage: string | null;
+}
+
+export interface OverviewStatistics {
+  competitions: number;
+  seasons: number;
+  teams: number;
+  matches: number;
+  finishedMatches: number;
+  upcomingMatches: number;
+  oddsSnapshots: number;
+  lastSuccessfulIngestion: {
+    id: string;
+    completedAt: string | null;
+    dataSourceIdentifier: string;
+    dataSourceName: string;
+  } | null;
+}
+
+export interface HealthResponse {
+  status: "ok" | "degraded";
+  database: "up" | "down";
+  timestamp: string;
+  service: "football-analytics-api";
+}

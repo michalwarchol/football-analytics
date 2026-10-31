@@ -1,0 +1,1 @@
+CREATE DATABASE football_analytics_test;

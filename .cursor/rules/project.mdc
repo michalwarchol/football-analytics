@@ -1,0 +1,23 @@
+---
+description: Foundation rules for the private football analytics platform
+alwaysApply: true
+---
+
+# Football analytics
+
+- Keep work inside the existing boundaries: `apps/web`, `apps/api`, `packages/database`, `packages/shared`, and `services/ml`.
+- TypeScript stays strict. Prefer a small direct change over a new abstraction or dependency.
+- Store structured football data in PostgreSQL through Prisma. Keep provider payloads in `RawProviderRecord`.
+- Do not invent missing statistics. A missing value stays null; it is never stored as zero.
+- Keep match kickoff time separate from ingestion time, source publication time, observation time, and prediction cutoff.
+- Pre-match features may use only rows whose availability timestamp is strictly before the cutoff. Do not use final-season totals or the match being predicted.
+- Imports must be safe to run twice. Do not update an existing odds snapshot or team statistics snapshot in place.
+- Never hardcode secrets. Do not add a paid API, host, or database without explicit approval.
+- This application must not place bets or present a probability as a certainty.
+- Add or update tests when changing ingestion, normalization, or database constraints.
+- Update `docs/` when the storage model, provider flow, or leakage rules change.
+
+```typescript
+// Missing expected goals stay null.
+const xG = record.team_a_xg === undefined ? null : record.team_a_xg;
+```

@@ -1,0 +1,43 @@
+{
+  "competitions": [
+    {
+      "competition_id": 9001,
+      "season_id": 1,
+      "country_name": "England",
+      "competition_name": "Sample League",
+      "competition_gender": "male",
+      "competition_youth": false,
+      "competition_international": false,
+      "season_name": "2018/2019"
+    }
+  ],
+  "matches": [
+    {
+      "match_id": 9001001,
+      "match_date": "2018-08-11",
+      "kick_off": "15:00:00.000",
+      "competition": {
+        "competition_id": 9001,
+        "country_name": "England",
+        "competition_name": "Sample League"
+      },
+      "season": { "season_id": 1, "season_name": "2018/2019" },
+      "home_team": {
+        "home_team_id": 1,
+        "home_team_name": "Sample United",
+        "country": { "id": 1, "name": "England" }
+      },
+      "away_team": {
+        "away_team_id": 2,
+        "away_team_name": "Sample City",
+        "country": { "id": 1, "name": "England" }
+      },
+      "home_score": 2,
+      "away_score": 1,
+      "match_status": "available",
+      "match_week": 1,
+      "stadium": { "id": 1, "name": "Sample Ground" },
+      "last_updated": "2024-01-01T00:00:00.000000"
+    }
+  ]
+}
