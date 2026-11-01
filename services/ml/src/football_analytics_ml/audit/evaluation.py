@@ -7,6 +7,7 @@ module does not retune anything against them.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from sqlalchemy.engine import Engine
 from football_analytics_ml.audit.checks import Check, failed, not_checked, passed, warning
 from football_analytics_ml.dataset.splits import split_by_seasons
 from football_analytics_ml.evaluation.metrics import evaluate_predictions
+from football_analytics_ml.evaluation.protocol import assess_dataset_protocol
 from football_analytics_ml.evaluation.walk_forward import assert_available_before_cutoff
 from football_analytics_ml.models.base import MatchPrediction, OutcomeProbabilities
 
@@ -134,10 +136,40 @@ def audit_evaluation(
     checks.extend(_selection(artifact_dir))
     checks.extend(_metrics(frame, split.validation, artifact_dir))
     checks.extend(_exposed_holdout(artifact_dir))
+    checks.append(_phase4_protocol(split_config, sorted(present)))
     checks.extend(_targets(engine, frame, validation_ids | test_ids))
     checks.extend(_preprocessing_and_readiness(artifact_dir, cross_metadata_path))
     payload["rows"] = {"train": len(train_ids), "validation": len(validation_ids), "test": len(test_ids)}
     return checks, payload
+
+
+def _phase4_protocol(split_config: dict[str, Any], season_names: list[str]) -> Check:
+    assessment = assess_dataset_protocol(
+        season_names,
+        train_seasons=split_config.get("train_seasons") or [],
+        test_seasons=split_config.get("test_seasons") or [],
+        today=datetime.now(timezone.utc).date(),
+    )
+    if assessment["ongoing_in_training"]:
+        return failed(
+            "evaluation.phase4_protocol",
+            "The ongoing season is inside the training split.",
+            affected_count=len(assessment["ongoing_in_training"]),
+            evidence=assessment,
+            recommended_action="Keep the ongoing season for prospective scoring. Do not fit on its results.",
+        )
+    if assessment["exposed_seasons_called_pristine"]:
+        return failed(
+            "evaluation.phase4_protocol",
+            "An already published evaluation season is marked as an untouched holdout.",
+            evidence=assessment,
+            recommended_action="Report 2024/2025 and 2025/2026 as exposed. Choose a later season for a new final test.",
+        )
+    return passed(
+        "evaluation.phase4_protocol",
+        "Phase 4 development uses earlier seasons. 2024/2025 and 2025/2026 stay exposed retrospective periods, and the ongoing season is not a training label.",
+        evidence=assessment,
+    )
 
 
 def _selection(artifact_dir: Path) -> list[Check]:

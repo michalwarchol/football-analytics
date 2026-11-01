@@ -19,6 +19,7 @@ from football_analytics_ml.audit.features import audit_features
 from football_analytics_ml.audit.leakage import audit_leakage
 from football_analytics_ml.audit.load import World, load_world
 from football_analytics_ml.audit.models import audit_models
+from football_analytics_ml.audit.provenance import audit_provenance
 from football_analytics_ml.audit.readiness import assess_readiness
 from football_analytics_ml.audit.reproducibility import audit_dataset_reproducibility, audit_model_reproducibility
 from football_analytics_ml.cli.paths import ROOT
@@ -185,12 +186,23 @@ def run_audit(scope: str, output: Path, root: Path | None = None) -> int:
             "reason": "Readiness is decided only by pnpm audit:all.",
         }
     documents["phase4_readiness"] = readiness
+    provenance = audit_provenance(
+        engine=None if database.repository is None else database.repository.engine,
+        dataset_metadata_paths=[
+            dataset_dir / "dataset_metadata.json",
+            ml_root / "data" / "processed" / "model-dataset-delay-3h" / "dataset_metadata.json",
+        ],
+        model_dir=artifact_dir / "models",
+    )
+    for document in documents.values():
+        document["provenance"] = provenance
     summary = {
         "scope": scope,
         "counts": summarize(checks),
         "exit_code": exit_code(checks),
         "checks": [item.to_dict() for item in checks],
         "readiness": readiness,
+        "provenance": provenance,
         "severity_rules": {
             "FAIL": "Critical integrity failure. The process exits non-zero.",
             "WARNING": "Incomplete optional data, an exposed holdout, or a value that needs review.",
@@ -201,7 +213,7 @@ def run_audit(scope: str, output: Path, root: Path | None = None) -> int:
     for name, document in documents.items():
         write_json(output / f"{name}.json", document)
     write_json(output / "audit_summary.json", summary)
-    (output / "audit_summary.md").write_text(render_summary(scope, checks, output), encoding="utf-8")
+    (output / "audit_summary.md").write_text(render_summary(scope, checks, output, provenance), encoding="utf-8")
     counts = summary["counts"]
     print(
         "\n".join(

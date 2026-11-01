@@ -9,6 +9,7 @@ import {
   readGoals,
 } from "../quality.js";
 import { interpretMatchScore } from "./score-semantics.js";
+import { isMissingCount, isPlayedStatus, scoreForStatus } from "./unplayed-score.js";
 import type {
   CompetitionRef,
   NormalizedDataset,
@@ -195,8 +196,9 @@ function normalizeMatch(
 
   const statusKey = blankToNull(record.status)?.toLowerCase().replaceAll(/[\s_-]/g, "") ?? "";
   const status = MATCH_STATUSES[statusKey as keyof typeof MATCH_STATUSES] ?? "UNKNOWN";
+  const storedScore = scoreForStatus(status, score);
   const roundNumber = readCount(record, "game_week", issues, externalId);
-  const includeStatistics = context.include?.matchStatistics !== false;
+  const includeStatistics = context.include?.matchStatistics !== false && isPlayedStatus(status);
   const includeSnapshots = context.include?.teamStatistics !== false;
   const includeOdds = context.include?.odds !== false;
   const homeStats = includeStatistics
@@ -217,19 +219,19 @@ function normalizeMatch(
       kickoffTime: kickoff.toISOString(),
       kickoffPrecision: "INSTANT",
       status,
-      homeGoals: score.homeGoals,
-      awayGoals: score.awayGoals,
+      homeGoals: storedScore.homeGoals,
+      awayGoals: storedScore.awayGoals,
       venue: blankToNull(record.stadium_name),
       round: roundNumber && roundNumber > 0 ? String(roundNumber) : null,
-      fixtureKey: score.fixtureKey,
-      scoreSemantics: score.scoreSemantics,
-      reportedHomeGoals: score.reportedHomeGoals,
-      reportedAwayGoals: score.reportedAwayGoals,
-      extraTimeMinutes: score.extraTimeMinutes,
-      homeGoalsAfterExtraTime: score.homeGoalsAfterExtraTime,
-      awayGoalsAfterExtraTime: score.awayGoalsAfterExtraTime,
-      penaltyHomeGoals: score.penaltyHomeGoals,
-      penaltyAwayGoals: score.penaltyAwayGoals,
+      fixtureKey: storedScore.fixtureKey,
+      scoreSemantics: storedScore.scoreSemantics,
+      reportedHomeGoals: storedScore.reportedHomeGoals,
+      reportedAwayGoals: storedScore.reportedAwayGoals,
+      extraTimeMinutes: storedScore.extraTimeMinutes,
+      homeGoalsAfterExtraTime: storedScore.homeGoalsAfterExtraTime,
+      awayGoalsAfterExtraTime: storedScore.awayGoalsAfterExtraTime,
+      penaltyHomeGoals: storedScore.penaltyHomeGoals,
+      penaltyAwayGoals: storedScore.penaltyAwayGoals,
       neutralVenue: score.neutralVenue,
       noHomeAway: score.noHomeAway,
       stage: score.stage,
@@ -251,6 +253,18 @@ function normalizeMatch(
   };
 }
 
+function readProviderCount(
+  record: Record<string, unknown>,
+  field: string,
+  issues: ValidationIssue[],
+  externalId: string,
+): number | null {
+  if (isMissingCount(record[field])) {
+    return null;
+  }
+  return readCount(record, field, issues, externalId);
+}
+
 function teamStats(
   record: Record<string, unknown>,
   prefix: "team_a" | "team_b",
@@ -259,15 +273,23 @@ function teamStats(
   issues: ValidationIssue[],
   externalId: string,
 ): NormalizedStatistic | null {
-  const shots = readCount(record, `${prefix}_shots`, issues, externalId);
-  const shotsOnTarget = readCount(record, `${prefix}_shotsOnTarget`, issues, externalId);
-  const corners = readCount(record, `${prefix}_corners`, issues, externalId);
-  const fouls = readCount(record, `${prefix}_fouls`, issues, externalId);
-  const yellowCards = readCount(record, `${prefix}_yellow_cards`, issues, externalId);
-  const redCards = readCount(record, `${prefix}_red_cards`, issues, externalId);
+  const shots = readProviderCount(record, `${prefix}_shots`, issues, externalId);
+  const shotsOnTarget = readProviderCount(record, `${prefix}_shotsOnTarget`, issues, externalId);
+  const corners = readProviderCount(record, `${prefix}_corners`, issues, externalId);
+  const fouls = readProviderCount(record, `${prefix}_fouls`, issues, externalId);
+  const yellowCards = readProviderCount(record, `${prefix}_yellow_cards`, issues, externalId);
+  const redCards = readProviderCount(record, `${prefix}_red_cards`, issues, externalId);
   const possession = readDecimalStat(record, `${prefix}_possession`, issues, externalId, { min: 0, max: 100 });
-  const xG = readDecimalStat(record, `${prefix}_xg`, issues, externalId);
-  const xGA = readDecimalStat(record, `${opponentPrefix}_xg`, issues, externalId);
+  let xG = readDecimalStat(record, `${prefix}_xg`, issues, externalId);
+  let xGA = readDecimalStat(record, `${opponentPrefix}_xg`, issues, externalId);
+  // FootyStats sends -1 for an unavailable count and 0 expected goals in the same payload.
+  // A measured 0 xG is kept when the shot count itself is present.
+  if (isMissingCount(record[`${prefix}_shots`]) && xG === 0) {
+    xG = null;
+  }
+  if (isMissingCount(record[`${opponentPrefix}_shots`]) && xGA === 0) {
+    xGA = null;
+  }
   const shotsOnTargetWithinShots =
     shots !== null && shotsOnTarget !== null && shotsOnTarget > shots ? null : shotsOnTarget;
   if (shots !== null && shotsOnTarget !== null && shotsOnTarget > shots) {
@@ -280,8 +302,8 @@ function teamStats(
       ),
     );
   }
-  const shotsOffTarget = readCount(record, `${prefix}_shotsOffTarget`, issues, externalId);
-  const offsides = readCount(record, `${prefix}_offsides`, issues, externalId);
+  const shotsOffTarget = readProviderCount(record, `${prefix}_shotsOffTarget`, issues, externalId);
+  const offsides = readProviderCount(record, `${prefix}_offsides`, issues, externalId);
   const additional: Record<string, number> = {};
   if (shotsOffTarget !== null) {
     additional.shotsOffTarget = shotsOffTarget;

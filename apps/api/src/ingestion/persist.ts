@@ -447,6 +447,9 @@ async function persistMatch(
   }
 
   const statsChanged = await syncStatistics(tx, matchId, input.dataSourceId, input);
+  if (input.match.status !== "FINISHED" && input.match.status !== "LIVE") {
+    await clearUnplayedPlaceholderStatistics(tx, matchId);
+  }
   const observedAt = new Date(input.match.raw.fetchedAt);
   await insertOdds(tx, matchId, input.dataSourceId, input.match, observedAt, input.issues);
   await insertSnapshots(tx, input.dataSourceId, input.seasonId, input.teamIds, input.match, input.issues);
@@ -514,6 +517,18 @@ async function syncStatistics(
     }
   }
   return changed;
+}
+
+async function clearUnplayedPlaceholderStatistics(tx: Tx, matchId: string): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "MatchStatistics"
+    SET "xG" = NULL, "xGA" = NULL
+    WHERE "matchId" = ${matchId}::uuid
+      AND shots IS NULL
+      AND "shotsOnTarget" IS NULL
+      AND "xG" = 0
+      AND "xGA" = 0
+  `;
 }
 
 async function insertOdds(

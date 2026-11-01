@@ -56,3 +56,24 @@ Per-competition and per-season metrics are included when the segment has at leas
 A model can have a better log loss than the historical baseline and still be poorly calibrated. A model can be well calibrated and still be a weak probability model if the log loss is high. Neither number is a profit, a yield, or a recommendation to bet.
 
 Walk-forward metrics use the frozen hyperparameters and a predeclared expanding season window. They are a second view of stability, not a second chance to pick parameters.
+
+## Phase 4 periods
+
+| Role | Seasons |
+| --- | --- |
+| Historical training | 2016/2017 through 2022/2023 |
+| Development validation | 2023/2024, plus walk-forward folds inside the historical seasons |
+| Previously exposed evaluation | 2024/2025 and 2025/2026 |
+| Prospective evaluation | Fixtures that have not been played, including the ongoing season once it is imported |
+
+The exposed seasons stay in the retrospective reports. They are not relabelled as an untouched test. A new final test is a later season whose predictions were logged before kickoff.
+
+## Prediction ledger
+
+`pnpm ml:predictions:export` writes `services/ml/artifacts/predictions/match_predictions.parquet` from the existing JSON prediction files. Each row stores the match id, model name, model version, dataset version, prediction cutoff, evaluation fold, actual result, and the home, draw, and away probabilities. The JSON files and the model parameter files stay in place. Metrics in the model reports can be recomputed from the ledger.
+
+Context-model probabilities are written separately to `services/ml/artifacts/cross-competition/predictions/match_predictions.parquet`. That export does not replace `context_models.json` or `ablation.json`.
+
+## Model inputs
+
+`select_model_inputs` returns the registry columns that are not entirely null or constant. It does not drop those columns from the Parquet dataset. Published points-per-game stays in the dataset as null until a snapshot is `PUBLISHED` with `publishedAt` before the cutoff.

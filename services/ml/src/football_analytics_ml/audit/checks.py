@@ -210,13 +210,26 @@ def write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(to_jsonable(payload), indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def render_summary(scope: str, checks: list[Check], output: Path) -> str:
+def render_summary(scope: str, checks: list[Check], output: Path, provenance: dict[str, Any] | None = None) -> str:
     counts = summarize(checks)
     lines = [
-        "# Phase 3.2 audit summary",
+        "# Phase 3.3 audit summary",
         "",
         f"Scope: `{scope}`",
         "",
+    ]
+    if provenance:
+        lines.extend(
+            [
+                f"- Generated at: `{provenance.get('generated_at')}`",
+                f"- Feature schema: `{provenance.get('feature_schema_version')}`",
+                f"- Dataset version: `{provenance.get('dataset_version')}`",
+                f"- Database fingerprint: `{(provenance.get('database') or {}).get('sha256')}`",
+                "",
+            ]
+        )
+    lines.extend(
+        [
         f"- Total checks: {counts['total']}",
         f"- PASS: {counts['PASS']}",
         f"- WARNING: {counts['WARNING']}",
@@ -228,7 +241,8 @@ def render_summary(scope: str, checks: list[Check], output: Path) -> str:
         "Incomplete optional data is a WARNING.",
         "A check is never reported as PASS when it did not run.",
         "",
-    ]
+        ]
+    )
     problems = [item for item in checks if item.status in {Status.FAIL, Status.WARNING, Status.NOT_CHECKED}]
     if problems:
         lines.append("## Checks that are not PASS")

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 
 from football_analytics_ml.cli.paths import ML_ROOT
 from football_analytics_ml.evaluation.ablation import run_ablation
+from football_analytics_ml.evaluation.protocol import development_mask
 from football_analytics_ml.evaluation.metrics import multiclass_brier_score, multiclass_log_loss
 from football_analytics_ml.models.context_dixon_coles import ContextDixonColesModel
 from football_analytics_ml.models.context_logistic import ContextLogisticModel
@@ -40,16 +42,22 @@ def main() -> None:
             output,
             "cup_history_not_imported",
             "The dataset has no domestic or European cup matches. Context models were not scored as evidence of a cup-context improvement.",
+            metadata,
         )
         print(json.dumps({"status": "cup_history_not_imported", "output": str(output)}, indent=2))
         return
     frame = pd.read_parquet(dataset_dir / "variant_c_full_context.parquet")
-    held_out = {"2024/2025", "2025/2026"}
-    development = frame[~frame["season_name"].astype(str).isin(held_out)].copy()
+    development = frame.loc[development_mask(frame, datetime.now(timezone.utc).date())].copy()
     ablation = run_ablation(development, min_train_seasons=4)
     (output / "ablation.json").write_text(json.dumps(ablation, indent=2) + "\n", encoding="utf-8")
     report = _fit_context_models(development)
     (output / "context_models.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    _write_readiness(
+        output,
+        "cup_history_imported",
+        "The dataset metadata reports cup matches. Context models were fit on development seasons only.",
+        metadata,
+    )
     print(json.dumps({"status": "trained", "output": str(output), "development_rows": int(len(development))}, indent=2))
 
 
@@ -122,10 +130,17 @@ def _record_phase3_baseline(output: Path) -> None:
     (output / "phase3-baseline.json").write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
 
 
-def _write_readiness(output: Path, status: str, reason: str) -> None:
+def _write_readiness(output: Path, status: str, reason: str, metadata: dict[str, object] | None = None) -> None:
+    from datetime import datetime, timezone
+
     payload = {
         "status": status,
         "reason": reason,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "dataset_fingerprint": None if metadata is None else metadata.get("fingerprint"),
+        "feature_schema_version": None if metadata is None else metadata.get("league_feature_schema_version"),
+        "dataset_version": None if metadata is None else metadata.get("league_dataset_version"),
+        "context_cup_matches": None if metadata is None else metadata.get("context_cup_matches"),
         "phase3_artifacts_preserved": True,
         "predictive_improvement_claimed": False,
     }

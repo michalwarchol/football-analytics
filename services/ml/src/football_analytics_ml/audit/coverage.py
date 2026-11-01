@@ -223,12 +223,74 @@ def audit_coverage(engine: Engine) -> tuple[list[Check], dict[str, Any]]:
         )
     else:
         checks.append(passed("coverage.league_statistics", "Finished domestic-league matches have xG, xGA, shots, shots on target, and corners for both teams."))
+    cup_rows = fetch_all(
+        engine,
+        """
+        SELECT
+          c.name AS competition_name,
+          s.name AS season_name,
+          m.status::text AS status,
+          COALESCE(m."scoreSemantics"::text, 'NULL') AS score_semantics,
+          (m."homeGoals" IS NOT NULL AND m."awayGoals" IS NOT NULL) AS goals_known,
+          COUNT(*) AS matches
+        FROM "Competition" c
+        JOIN "Season" s ON s."competitionId" = c.id
+        JOIN "Match" m ON m."seasonId" = s.id
+        WHERE c.category::text IN ('DOMESTIC_CUP', 'DOMESTIC_LEAGUE_CUP', 'EUROPEAN_CUP', 'EUROPEAN_QUALIFICATION', 'DOMESTIC_SUPER_CUP')
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY 1, 2, 3
+        """,
+    )
+    cup_classes: dict[str, int] = {}
+    cup_by_season: list[dict[str, Any]] = []
+    for row in cup_rows:
+        known = bool(row["goals_known"])
+        cup_class = classify_cup_match(
+            str(row["status"]),
+            str(row["score_semantics"]),
+            0 if known else None,
+            0 if known else None,
+        )
+        matches = int(row["matches"])
+        cup_classes[cup_class] = cup_classes.get(cup_class, 0) + matches
+        cup_by_season.append(
+            {
+                "competition": row["competition_name"],
+                "season": row["season_name"],
+                "status": row["status"],
+                "score_semantics": row["score_semantics"],
+                "score_known": known,
+                "cup_class": cup_class,
+                "matches": matches,
+            }
+        )
     payload = {
         "seasons": reported,
         "incomplete_or_uncertain_seasons": len(incomplete),
         "checkpoints": len(checkpoints),
+        "cup_score_classes": cup_classes,
+        "cup_score_breakdown": cup_by_season,
     }
     return checks, payload
+
+
+UNPLAYED_STATUSES = frozenset({"CANCELLED", "POSTPONED", "ABANDONED", "SCHEDULED", "UNKNOWN"})
+
+
+def classify_cup_match(status: str, score_semantics: str | None, home_goals: Any, away_goals: Any) -> str:
+    """Separate unplayed fixtures from completed matches whose regulation score is unknown."""
+    semantics = None if score_semantics in {None, "NULL"} else score_semantics
+    if status in UNPLAYED_STATUSES:
+        return "unplayed_fixture"
+    if status == "FINISHED" and semantics == "AFTER_EXTRA_TIME" and home_goals is not None and away_goals is not None:
+        return "extra_time"
+    if status == "FINISHED" and semantics == "SHOOTOUT" and home_goals is not None and away_goals is not None:
+        return "shootout"
+    if status == "FINISHED" and semantics == "REGULATION" and home_goals is not None and away_goals is not None:
+        return "completed_regulation_score"
+    if status == "FINISHED" and (semantics in {None, "UNKNOWN"} or home_goals is None or away_goals is None):
+        return "completed_unknown_regulation_score"
+    return "insufficient_provider_information"
 
 
 def _assess(row: dict[str, Any], expected: Any, checkpoint: dict[str, Any] | None) -> dict[str, str]:

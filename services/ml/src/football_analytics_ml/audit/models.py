@@ -121,16 +121,17 @@ def audit_models(artifact_dir: Path) -> tuple[list[Check], dict[str, Any]]:
                 evidence={"tolerance": DISTRIBUTION_TOLERANCE},
             )
         )
-    checks.append(
-        warning(
-            "models.context_predictions_absent",
-            "Context-model artifacts do not include per-match probabilities, so those predictions were not validated row by row.",
-            evidence=context_note,
-            recommended_action="Keep the aggregate context report separate from the Phase 3 prediction files.",
-            severity="minor",
-        )
+    ledger_check, ledger_summary = _prediction_ledger(artifact_dir / "predictions" / "match_predictions.parquet", artifact_dir / "reports")
+    checks.append(ledger_check)
+    context_check, context_summary = _prediction_ledger(
+        artifact_dir / "cross-competition" / "predictions" / "match_predictions.parquet",
+        None,
+        check_id="models.context_predictions",
+        missing_status="warning",
     )
-    return checks, {"files": files, "issue_count": len(issues), "context_models": context_note}
+    checks.append(context_check)
+    context_note = context_summary or context_note
+    return checks, {"files": files, "issue_count": len(issues), "context_models": context_note, "prediction_ledger": ledger_summary}
 
 
 def _audit_file(path: Path, model: str, run: str, artifact_version: str | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -224,6 +225,69 @@ def _distribution_issues(issues: list[dict[str, Any]], filename: str, match_id: 
         if not isinstance(actual, (int, float)) or abs(float(actual) - value) > DISTRIBUTION_TOLERANCE:
             issues.append({"file": filename, "match_id": match_id, "issue": "score_distribution", "detail": key, "grid": value, "reported": actual})
             return
+
+
+def _prediction_ledger(
+    path: Path,
+    reports_dir: Path | None,
+    *,
+    check_id: str = "models.prediction_ledger",
+    missing_status: str = "warning",
+) -> tuple[Check, dict[str, Any]]:
+    if not path.is_file():
+        description = "Per-match prediction ledger is not on disk, so probabilities were not recalculated from a Parquet file."
+        if missing_status == "warning":
+            return (
+                warning(
+                    check_id,
+                    description,
+                    evidence={"path": str(path)},
+                    recommended_action="Export the ledger without replacing model parameter files.",
+                    severity="minor",
+                ),
+                {"path": str(path), "present": False},
+            )
+        return not_checked(check_id, description, critical=False, evidence={"path": str(path)}), {"path": str(path), "present": False}
+    import pandas as pd
+
+    from football_analytics_ml.evaluation.prediction_ledger import compare_with_stored_reports, recalculate_metrics
+    from football_analytics_ml.models.base import ModelError
+
+    frame = pd.read_parquet(path)
+    try:
+        metrics = recalculate_metrics(frame)
+    except (OSError, ValueError, ModelError) as exc:
+        return (
+            failed(
+                check_id,
+                "Stored prediction probabilities could not be recalculated.",
+                evidence={"path": str(path), "error": f"{type(exc).__name__}: {exc}"},
+                recommended_action="Do not use the ledger until every probability is finite, inside [0, 1], and unique per model, run, and fixture.",
+            ),
+            {"path": str(path), "present": True},
+        )
+    mismatches = compare_with_stored_reports(metrics, reports_dir) if reports_dir is not None else []
+    summary = {"path": str(path), "present": True, "rows": int(len(frame)), "metrics": metrics, "metric_mismatches": mismatches}
+    if mismatches:
+        return (
+            failed(
+                check_id,
+                "Metrics recalculated from the prediction ledger do not match the stored evaluation report.",
+                affected_count=len(mismatches),
+                evidence={"mismatches": mismatches[:10]},
+                recommended_action="Keep the ledger and the report from the same evaluation run. Do not edit probabilities in place.",
+            ),
+            summary,
+        )
+    description = (
+        "Per-match probabilities are finite, sum to 1, are unique per model run and fixture, and reproduce the stored metrics."
+        if reports_dir is not None
+        else "Per-match probabilities are finite, sum to 1, and are unique per model, run, and fixture."
+    )
+    return (
+        passed(check_id, description, evidence={"rows": int(len(frame)), "groups": len(metrics)}),
+        summary,
+    )
 
 
 def _model_version(path: Path) -> str | None:

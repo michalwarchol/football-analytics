@@ -19,6 +19,10 @@ Unfinished league matches are expected exclusions. Unknown cup scores are a cove
 
 `result_availability_delay_hours` is still an assumption. The default dataset uses three hours, and the sensitivity dataset uses 24 hours. Neither value is a provider publication time. A feature that agrees under the three-hour assumption is not a verified historical publication.
 
-The 2024/2025 and 2025/2026 test metrics are already published. They are not a pristine holdout for Phase 4 tuning.
+The 2024/2025 and 2025/2026 test metrics are already published. They are not a pristine holdout for Phase 4 tuning. Phase 4 development uses seasons through 2022/2023 for training and 2023/2024 for development validation. The ongoing season is prospective: log the probability vector before kickoff and attach the result only after the match is finished.
+
+`result_availability_delay_hours` was compared at 3, 12, and 24 hours in `services/ml/artifacts/reports/availability_sensitivity_3_12_24.json` when that report has been generated. Those copies live under `services/ml/data/processed/availability-sensitivity/` and do not replace the Phase 3 datasets. None of the three delays is a provider publication time, and the delay is not chosen because a metric moved.
+
+Cancelled, postponed, abandoned, scheduled, and unknown matches do not keep a provider 0-0 as a regulation score. A FootyStats `-1` count is a missing statistic. Expected goals stored beside that sentinel are null on a new import. A finished 0-0 with a real shot count stays a draw.
 
 Phase 4 readiness distinguishes league-only modeling from cross-competition modeling. Incomplete cup history blocks the cross-competition claim even when the league-only track can continue.
