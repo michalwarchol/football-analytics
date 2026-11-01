@@ -1,6 +1,6 @@
 # Feature engineering
 
-Phase 2 turns stored matches into a point-in-time training table. It does not train a model, calibrate a probability, or recommend a bet.
+Phase 2 turns stored matches into a point-in-time training table. It does not train a model. Fitting and scoring are described in [statistical-models.md](statistical-models.md), [model-training.md](model-training.md), and [model-evaluation.md](model-evaluation.md).
 
 The implementation lives in `services/ml/src/football_analytics_ml`. Prisma remains the only schema owner. The Python process opens PostgreSQL read-only and writes Parquet and JSON under `services/ml/data/processed/`.
 

@@ -22,6 +22,8 @@ services/ml/.venv
 services/ml/**/__pycache__
 services/ml/data/processed/**
 !services/ml/data/processed/.gitkeep
+services/ml/artifacts/**
+!services/ml/artifacts/.gitkeep
 .idea
 .vscode
 data/footystats/**

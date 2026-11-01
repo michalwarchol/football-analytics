@@ -32,6 +32,9 @@
     "data:coverage:report": "pnpm --filter @football-analytics/api coverage:report",
     "ml:dataset:build": "uv run --directory services/ml python -m football_analytics_ml.cli.build_dataset",
     "ml:dataset:build:historical": "uv run --directory services/ml python -m football_analytics_ml.cli.build_historical_dataset",
+    "ml:models:train": "uv run --directory services/ml python -m football_analytics_ml.cli.train_models",
+    "ml:models:evaluate": "uv run --directory services/ml python -m football_analytics_ml.cli.evaluate_models",
+    "ml:models:compare": "uv run --directory services/ml python -m football_analytics_ml.cli.compare_models",
     "format": "prettier --write ."
   },
   "devDependencies": {

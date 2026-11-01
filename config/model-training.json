@@ -1,0 +1,58 @@
+{
+  "config_version": "1.0.0",
+  "competitions": [
+    { "name": "Premier League", "country": "England" },
+    { "name": "La Liga", "country": "Spain" },
+    { "name": "Serie A", "country": "Italy" },
+    { "name": "Bundesliga", "country": "Germany" },
+    { "name": "Ligue 1", "country": "France" }
+  ],
+  "dataset": {
+    "output_dir": "services/ml/data/processed/model-dataset-delay-3h",
+    "cutoff_hours": 24,
+    "result_availability_delay_hours": 3,
+    "statistics_provider": "footystats",
+    "rebuild": false
+  },
+  "sensitivity": {
+    "compare_result_delay_hours": 24,
+    "output_dir": "services/ml/data/processed/model-dataset-delay-24h"
+  },
+  "split": {
+    "train_seasons": ["2016/2017", "2017/2018", "2018/2019", "2019/2020", "2020/2021", "2021/2022", "2022/2023"],
+    "validation_seasons": ["2023/2024"],
+    "test_seasons": ["2024/2025", "2025/2026"],
+    "exclude_ongoing_seasons": true
+  },
+  "walk_forward": {
+    "enabled": true,
+    "min_train_seasons": 4,
+    "validation_seasons": 0,
+    "test_seasons": 1
+  },
+  "models": {
+    "historical_baseline": {
+      "smoothing_alpha_grid": [0.5, 1.0, 2.0]
+    },
+    "elo_baseline": {
+      "regularization_c_grid": [0.1, 1.0, 10.0],
+      "tune_rating_parameters": false,
+      "k_factor_grid": [10.0, 20.0, 40.0],
+      "home_advantage_grid": [50.0, 100.0]
+    },
+    "poisson": {
+      "regularization_grid": [0.05, 0.5],
+      "time_decay_per_year_grid": [0.0, 0.5],
+      "max_goals": 12
+    },
+    "dixon_coles": {
+      "regularization_grid": [0.5],
+      "time_decay_per_year_grid": [0.0, 0.5],
+      "max_goals": 12
+    }
+  },
+  "selection_metric": "validation_log_loss",
+  "random_seed": 42,
+  "minimum_segment_matches": 80,
+  "artifact_dir": "services/ml/artifacts"
+}

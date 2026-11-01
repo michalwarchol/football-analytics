@@ -1,12 +1,12 @@
 # Football Analytics
 
-Private, local workspace for pre-match football data. Phase 1 stores matches, checks them, and shows them. Phase 2 builds a point-in-time historical training table. The application does not predict results, calculate bets, or require a paid data subscription.
+Private, local workspace for pre-match football data. Phase 1 stores matches. Phase 2 builds a point-in-time historical training table. Phase 3 fits statistical pre-match probabilities and scores them chronologically. The application does not place bets or treat a probability as a certain result.
 
 ## Architecture
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), and [docs/data-coverage.md](docs/data-coverage.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), and [docs/model-evaluation.md](docs/model-evaluation.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -81,6 +81,9 @@ pnpm data:footystats:backfill -- --dry-run
 pnpm data:coverage:report
 pnpm ml:dataset:build -- --competition "Premier League" --season "2018/2019" --cutoff-hours 24
 pnpm ml:dataset:build:historical -- --competition "Premier League" --country England
+pnpm ml:models:train
+pnpm ml:models:evaluate
+pnpm ml:models:compare
 ```
 
 `pnpm dev` starts the API and the dashboard. Start Python separately:
@@ -128,7 +131,7 @@ pnpm ml:dataset:build -- \
 
 This writes `services/ml/data/processed/training_dataset.parquet`, `dataset_metadata.json`, and `data_quality_report.json`. Those generated files are gitignored. The default cutoff is 24 hours before kickoff. Feature rules, the Elo defaults, and the leakage limits are in [docs/feature-engineering.md](docs/feature-engineering.md) and [docs/historical-datasets.md](docs/historical-datasets.md).
 
-One season is enough to check the pipeline. It is not enough evidence of model performance. No model is trained by this command.
+One season is enough to check the pipeline. It is not enough evidence of model performance. Training is a separate command and is documented in [docs/model-training.md](docs/model-training.md).
 
 Other commands:
 
@@ -140,16 +143,16 @@ Other commands:
 ## Current limitations
 
 - No accounts, payments, live betting, or bookmaker connections.
-- No prediction models, calibration, expected value, or backtests. The Phase 2 dataset is an input for a later model, not a prediction.
-- FootyStats odds from this importer have no provider timestamp, so they are not usable as pre-match prices.
+- Statistical models produce probabilities. They do not recommend bets, calculate expected value, or claim profit. Definitions are in [docs/model-evaluation.md](docs/model-evaluation.md).
+- FootyStats odds from this importer have no provider timestamp, so they are not usable as pre-match prices and are not model inputs.
 - Cross-provider entity resolution is not implemented. The same club from two sources remains two teams until a later mapping step.
 - StatsBomb events and lineups are not imported.
 - Football-Data.co.uk is not downloaded automatically.
 - The dashboard is an inspection tool, not a betting screen.
+- The result-availability delay used by features and models is an assumption, not a recorded publication time.
 
 ## Next phases
 
-1. Import more historical seasons with an explicit key and keep the raw responses.
-2. Add a baseline statistical model on the point-in-time table and evaluate calibration before any market comparison. Fit preprocessing and Elo parameters on training rows only.
-3. Store bookmaker odds only when the capture time is known, then calculate expected value and backtest it.
-4. Keep stating uncertainty. A high probability or a positive expected value is not a promise of profit.
+1. Keep the raw provider responses when new seasons are imported.
+2. Compare the statistical probabilities with prices only where the capture time is known.
+3. Keep stating uncertainty. A high probability or a positive expected value is not a promise of profit.
