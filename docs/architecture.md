@@ -20,8 +20,11 @@ PostgreSQL runs in Docker and is bound to `127.0.0.1:5433`. The TypeScript apps 
 2. A normalizer validates records and converts them into competitions, seasons, teams, matches, statistics, odds, and point-in-time snapshots.
 3. `persistNormalizedDataset` writes rows idempotently and stores an ingestion run.
 4. The original payload is stored as a `RawProviderRecord` keyed by checksum.
+5. A multi-season backfill repeats that path per season and records a `HistoricalImportCheckpoint`. A checkpoint is complete only after every page was fetched and the persisted rows were checked. See [bulk ingestion](bulk-ingestion.md).
 
-Providers do not have to support every entity. FootyStats currently fetches `/league-matches` only. Teams and the season are derived from that response plus the competition context supplied by the command, because the documented match payload does not include a stable competition name.
+Providers do not have to support every entity. FootyStats discovery uses the documented `/league-list` route. Match import still uses `/league-matches` only. Teams and the season are derived from that response plus the competition context supplied by the command, because the documented match payload does not include a stable competition name. `/league-list` also has no separate competition id. Season ids are copied from `season.id`.
+
+The default backfill is a dry run. `pnpm data:footystats:backfill -- --execute` is required before any multi-season download, and it requires `FOOTYSTATS_API_KEY`. The commands are listed in [historical data acquisition](historical-data-acquisition.md).
 
 ## Time
 
@@ -73,6 +76,6 @@ Positive expected value, once it is calculated in a later phase, will not be tre
 
 ## Dataset builder
 
-`pnpm ml:dataset:build` reads PostgreSQL through SQLAlchemy in a read-only session and writes Parquet under `services/ml/data/processed/`. The builder is described in [feature engineering](feature-engineering.md) and [historical datasets](historical-datasets.md).
+`pnpm ml:dataset:build` reads PostgreSQL through SQLAlchemy in a read-only session and writes Parquet under `services/ml/data/processed/`. `pnpm ml:dataset:build:historical` uses the same builder for several competitions and writes under `services/ml/data/processed/historical/`. The builder is described in [feature engineering](feature-engineering.md) and [historical datasets](historical-datasets.md). Coverage of imported rows is a separate report: [data coverage](data-coverage.md).
 
 Model, backtesting, and evaluation packages are still empty. Models wait until more than one season is stored and until preprocessing is fitted on training rows only.

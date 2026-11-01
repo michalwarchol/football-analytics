@@ -36,6 +36,15 @@ export interface FootyStatsNormalizeContext {
   seasonExternalId: string;
   seasonName?: string;
   fetchedAt: string;
+  /**
+   * Omitted flags keep the historical default and include the field.
+   * Existing single-season imports do not set this object.
+   */
+  include?: {
+    matchStatistics?: boolean;
+    teamStatistics?: boolean;
+    odds?: boolean;
+  };
 }
 
 export function normalizeFootyStatsMatches(
@@ -180,8 +189,15 @@ function normalizeMatch(
   const statusKey = blankToNull(record.status)?.toLowerCase().replaceAll(/[\s_-]/g, "") ?? "";
   const status = MATCH_STATUSES[statusKey as keyof typeof MATCH_STATUSES] ?? "UNKNOWN";
   const roundNumber = readCount(record, "game_week", issues, externalId);
-  const homeStats = teamStats(record, "team_a", homeTeamExternalId, "team_b", issues, externalId);
-  const awayStats = teamStats(record, "team_b", awayTeamExternalId, "team_a", issues, externalId);
+  const includeStatistics = context.include?.matchStatistics !== false;
+  const includeSnapshots = context.include?.teamStatistics !== false;
+  const includeOdds = context.include?.odds !== false;
+  const homeStats = includeStatistics
+    ? teamStats(record, "team_a", homeTeamExternalId, "team_b", issues, externalId)
+    : null;
+  const awayStats = includeStatistics
+    ? teamStats(record, "team_b", awayTeamExternalId, "team_a", issues, externalId)
+    : null;
 
   return {
     seasonName: resolvedSeason,
@@ -199,8 +215,10 @@ function normalizeMatch(
       venue: blankToNull(record.stadium_name),
       round: roundNumber && roundNumber > 0 ? String(roundNumber) : null,
       statistics: [homeStats, awayStats].filter((stats): stats is NormalizedStatistic => stats !== null),
-      odds: readMatchOdds(record, issues, externalId),
-      snapshots: readSnapshots(record, homeTeamExternalId, awayTeamExternalId, kickoff, context.fetchedAt),
+      odds: includeOdds ? readMatchOdds(record, issues, externalId) : [],
+      snapshots: includeSnapshots
+        ? readSnapshots(record, homeTeamExternalId, awayTeamExternalId, kickoff, context.fetchedAt)
+        : [],
       raw: {
         category: "MATCH",
         externalId,

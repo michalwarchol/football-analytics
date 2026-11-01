@@ -15,7 +15,11 @@
     "ingest:csv": "tsx src/cli/ingest-csv.ts",
     "ingest:statsbomb:sample": "tsx src/cli/ingest-statsbomb.ts --sample",
     "ingest:statsbomb": "tsx src/cli/ingest-statsbomb.ts",
-    "resolve:team": "tsx src/cli/resolve-team.ts"
+    "resolve:team": "tsx src/cli/resolve-team.ts",
+    "footystats:discover": "tsx src/cli/footystats-discover.ts",
+    "footystats:plan": "tsx src/cli/footystats-plan.ts",
+    "footystats:backfill": "tsx src/cli/footystats-backfill.ts",
+    "coverage:report": "tsx src/cli/coverage-report.ts"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

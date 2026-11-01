@@ -24,3 +24,5 @@ services/ml/data/processed/**
 !services/ml/data/processed/.gitkeep
 .idea
 .vscode
+data/footystats/**
+!data/footystats/.gitkeep

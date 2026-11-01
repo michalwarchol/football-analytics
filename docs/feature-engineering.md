@@ -35,11 +35,11 @@ Identifiers and targets are stored beside the features and are not model inputs:
 
 | Role | Columns |
 | --- | --- |
-| Identifier | `match_id`, `competition_id`, `season_id`, `home_team_id`, `away_team_id`, `kickoff_time`, `prediction_cutoff` |
+| Identifier | `match_id`, `competition_id`, `competition_name`, `season_id`, `season_name`, `home_team_id`, `away_team_id`, `kickoff_time`, `prediction_cutoff` |
 | Target | `home_goals`, `away_goals`, `match_result` (`H`, `D`, `A`) |
 | Feature | The versioned registry in `features/registry.py` |
 
-Feature schema version `1.0.0` has 66 feature columns. Every column records its description, dtype, source, calculation, missing-value policy, and point-in-time rule. The same list is copied into `dataset_metadata.json`.
+Feature schema version `1.0.0` has 66 feature columns. Dataset version `1.1.0` adds `competition_name` and `season_name` as identifier columns. Feature calculations are the same as `1.0.0`. Every feature column records its description, dtype, source, calculation, missing-value policy, and point-in-time rule. The same list is copied into `dataset_metadata.json`.
 
 ## Prediction cutoff
 
@@ -68,7 +68,7 @@ For match `M` at cutoff `C`:
 
 Same-kickoff matches do not update each other. Elo applies every result that shares an availability timestamp from the same pre-match ratings. Rolling windows use a strict kickoff limit, so an equal kickoff is outside the window.
 
-History is not wiped at a season boundary. A previous season inside the same competition scope stays visible. This demonstration database contains one season, so that path is implemented and tested, but it has no second season to draw on.
+History is not wiped at a season boundary. A previous season inside the same competition scope stays visible. Elo uses the configured offseason regression, which defaults to 0, so a rating carries into the next season. A team with no earlier match in the selected competitions, including a newly promoted team, starts at the initial rating and has null rolling rates. Rest days keep the gap across the offseason. Naming a second competition in `pnpm ml:dataset:build:historical` is an explicit scope change. Competitions that are not named stay out of the history.
 
 ## Rolling statistics
 

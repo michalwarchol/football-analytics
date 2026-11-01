@@ -28,6 +28,8 @@ const context = {
 async function truncate(): Promise<void> {
   await prisma.$executeRawUnsafe(`
     TRUNCATE TABLE
+      "HistoricalImportAttempt",
+      "HistoricalImportCheckpoint",
       "OddsSnapshot",
       "MatchStatistics",
       "PlayerMatchStatistics",

@@ -1,0 +1,22 @@
+{
+  "provider": "footystats",
+  "competitions": [
+    { "name": "Premier League", "country": "England" },
+    { "name": "La Liga", "country": "Spain" },
+    { "name": "Serie A", "country": "Italy" },
+    { "name": "Bundesliga", "country": "Germany" },
+    { "name": "Ligue 1", "country": "France" }
+  ],
+  "startSeason": "2016/2017",
+  "endSeason": "2025/2026",
+  "includeMatchStatistics": true,
+  "includeTeamStatistics": true,
+  "includePlayerStatistics": false,
+  "includeOdds": true,
+  "dryRun": true,
+  "batchSize": 1000,
+  "maxConcurrency": 1,
+  "minIntervalMs": 350,
+  "timeoutMs": 20000,
+  "maxRetries": 3
+}

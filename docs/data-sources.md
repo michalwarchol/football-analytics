@@ -5,11 +5,16 @@ No provider is scraped in bulk, and no paid key is required for the initial setu
 ## FootyStats
 
 - Host: `https://api.football-data-api.com`
+- Documented league catalogue: `GET /league-list`
 - Documented match route: `GET /league-matches`
-- Required query parameters: `key`, `season_id`
+- Required query parameters for matches: `key`, `season_id`
 - Pagination: `page`, `max_per_page` (the client caps a safety loop at 100 pages)
 - Public demonstration key: `example`
 - Documented demonstration season: Premier League 2018/2019, season id `1625`
+
+`pnpm data:footystats:discover` calls `/league-list`. The sample response is an object with `success`, `pager`, and `data`, same envelope as league-matches. Each league has `name`, `league_name`, `country`, and `season`. Each season has `id` and `year`. There is no competition id in that payload. `year` of `20182019` is the split season `2018/2019`. A four-digit year is a calendar season. The command records those ids and does not invent the ones the response omits.
+
+The authenticated multi-season command is `pnpm data:footystats:backfill -- --execute`. Without `--execute` it only prints a plan. It will not call `/league-matches` with the example key. Access beyond the demonstration season requires a FootyStats subscription, which this project does not purchase. The checklist is in [historical data acquisition](historical-data-acquisition.md). Paging, retries, and checkpoints are in [bulk ingestion](bulk-ingestion.md).
 
 The live response checked while building this phase is an object with `success`, `pager`, `metadata`, and `data`. Each match includes `id`, `homeID`, `awayID`, `home_name`, `away_name`, `season`, `status`, `date_unix`, goal counts, and optional team statistics. `competition_id` on that payload is the season id, not a separate competition id. The demo command therefore records the competition as Premier League / England using the external id `premier-league`, which is our label for the documented season rather than a field returned by the API.
 
@@ -29,7 +34,7 @@ Expected goals are stored on `MatchStatistics` for the FootyStats data source on
 
 Pre-match points-per-game fields become `TeamStatisticsSnapshot` rows with `asOf` at kickoff, `publishedAt` null, and `availability` `UNKNOWN`. The historical response does not say when those figures were published, so they are not treated as known before kickoff.
 
-The authenticated command reads `FOOTYSTATS_API_KEY` and does not call the API when the variable is empty. Access beyond the demonstration season requires a FootyStats subscription, which this project does not purchase.
+`pnpm data:ingest:footystats` reads `FOOTYSTATS_API_KEY` and does not call the API when the variable is empty. `pnpm data:footystats:backfill -- --execute` has the same requirement and also refuses the public example key.
 
 ## StatsBomb Open Data
 

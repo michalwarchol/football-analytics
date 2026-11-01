@@ -78,6 +78,8 @@ describe("historical integrity", () => {
   beforeEach(async () => {
     await prisma.$executeRawUnsafe(`
       TRUNCATE TABLE
+        "HistoricalImportAttempt",
+        "HistoricalImportCheckpoint",
         "OddsSnapshot",
         "MatchStatistics",
         "PlayerMatchStatistics",

@@ -76,7 +76,7 @@ Those nulls are expected. They are not a failed import.
 
 ## Chronological splits
 
-`football_analytics_ml.dataset.splits` provides date splits, season splits, and expanding walk-forward folds.
+`football_analytics_ml.dataset.splits` provides date splits, season splits, expanding walk-forward folds, and season-level holdouts.
 
 Rules:
 
@@ -84,9 +84,34 @@ Rules:
 - A match is in at most one of train, validation, and test inside a single split.
 - Walk-forward evaluation windows do not overlap. A later fold may train on matches that an earlier fold evaluated.
 - Season lists must be disjoint, must cover every season in the frame, and must run forward in time.
+- `reserve_recent_complete_seasons` puts the most recent completed seasons in test, the previous block in validation, and the earlier seasons in train.
+- An ongoing season passed in `ongoing_season_names` is removed before that assignment. It is not the test set. `infer_ongoing_season_names` treats `YYYY/ZZZZ` as finished on 1 July of `ZZZZ`. That is a scheduling assumption for leagues that end in May, not a provider status. On 1 November 2026, `2026/2027` is ongoing and `2025/2026` is complete under that rule.
+- `walk_forward_season_splits` expands the training seasons and keeps evaluation seasons disjoint.
 - `fit_rows` returns the training subset. Scalers and imputers, when a later phase adds them, are fitted there only.
 
-A split of this file emits a warning: one season is not sufficient evidence of model performance. The helper still returns the slices so the mechanics can be tested. It does not claim a score.
+The historical command can write the assignment without fitting anything:
+
+```bash
+pnpm ml:dataset:build:historical -- \
+  --competition "Premier League" \
+  --country England \
+  --holdout-complete-seasons 1 \
+  --validation-seasons 1
+```
+
+That writes `season_split.json` next to the Parquet file. It does not train a model. One stored season is not enough for this holdout: the helper requires a training season plus the requested validation and test seasons.
+
+A split of the single demonstration file emits a warning: one season is not sufficient evidence of model performance. The helper still returns the slices so the mechanics can be tested. It does not claim a score.
+
+## Several competitions and seasons
+
+`pnpm ml:dataset:build` still loads one competition. Every season of that competition is history. `--season` chooses which season is labeled.
+
+`pnpm ml:dataset:build:historical` loads each named competition into one explicit scope. Repeated `--season` labels those seasons and leaves the other loaded seasons as history. `--per-season` also writes one subdirectory per labeled season. The combined file keeps `competition_id`, `competition_name`, `season_id`, and `season_name` on every row. Those are identifiers. The 66 feature columns are unchanged.
+
+A competition that is not named is not loaded. Elo, form, and rest days do not cross that boundary. Putting two leagues in one command is a deliberate choice: a team that appears in both then has both histories. Do not do that to fill a promoted team's missing league history. A team with no prior match in the selected scope starts at the initial Elo rating and has null rolling features.
+
+Dataset version `1.1.0` records the added identifier columns. Feature schema `1.0.0` is the same calculation as before.
 
 ## Point-in-time limits of this file
 

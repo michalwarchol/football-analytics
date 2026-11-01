@@ -33,6 +33,8 @@ TABLES = (
     "PlayerMatchStatistics",
     "RawProviderRecord",
     "DataIngestionRun",
+    "HistoricalImportCheckpoint",
+    "HistoricalImportAttempt",
 )
 
 

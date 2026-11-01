@@ -6,7 +6,7 @@ Private, local workspace for pre-match football data. Phase 1 stores matches, ch
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), and [docs/historical-datasets.md](docs/historical-datasets.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), and [docs/data-coverage.md](docs/data-coverage.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -75,7 +75,12 @@ pnpm db:migrate
 pnpm db:generate
 pnpm db:seed
 pnpm data:ingest:footystats:demo
+pnpm data:footystats:discover
+pnpm data:footystats:plan
+pnpm data:footystats:backfill -- --dry-run
+pnpm data:coverage:report
 pnpm ml:dataset:build -- --competition "Premier League" --season "2018/2019" --cutoff-hours 24
+pnpm ml:dataset:build:historical -- --competition "Premier League" --country England
 ```
 
 `pnpm dev` starts the API and the dashboard. Start Python separately:
