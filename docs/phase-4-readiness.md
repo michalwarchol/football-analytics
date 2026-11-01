@@ -35,3 +35,5 @@ Datasets for delays of 3, 12, and 24 hours are written under `services/ml/data/p
 ## Evaluation
 
 See `docs/model-evaluation.md` for the training, development, exposed, and prospective periods. `services/ml/artifacts/cross-competition/readiness.json` is current only when its status is not `cup_history_not_imported` while the dataset metadata reports cup matches. Audit reports include a generation timestamp, feature schema version, dataset fingerprint, database fingerprint, and model artifact versions.
+
+Phase 4 gradient-boosted models are written under `services/ml/artifacts/advanced-ml/` and do not replace the Phase 3 model files. The procedure is in `docs/advanced-machine-learning.md`.

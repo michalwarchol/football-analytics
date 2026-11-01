@@ -6,7 +6,7 @@ Private, local workspace for pre-match football data. Phase 1 stores matches. Ph
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), [docs/model-evaluation.md](docs/model-evaluation.md), [docs/cross-competition-data.md](docs/cross-competition-data.md), [docs/cross-competition-features.md](docs/cross-competition-features.md), [docs/cross-competition-models.md](docs/cross-competition-models.md), and [docs/cross-competition-evaluation.md](docs/cross-competition-evaluation.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), [docs/model-evaluation.md](docs/model-evaluation.md), [docs/cross-competition-data.md](docs/cross-competition-data.md), [docs/cross-competition-features.md](docs/cross-competition-features.md), [docs/cross-competition-models.md](docs/cross-competition-models.md), [docs/cross-competition-evaluation.md](docs/cross-competition-evaluation.md), [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md), and [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -23,7 +23,7 @@ infrastructure/docker    Postgres init SQL
 - Next.js, React, Tailwind CSS, TanStack Query
 - NestJS, class-validator, Swagger
 - PostgreSQL 17, Prisma 7, `@prisma/adapter-pg`
-- Python 3.12, uv, FastAPI, pandas, NumPy, scikit-learn, pytest
+- Python 3.12, uv, FastAPI, pandas, NumPy, scikit-learn, XGBoost, LightGBM, pytest
 - Docker Compose for Postgres only
 
 ## Prerequisites
@@ -84,6 +84,10 @@ pnpm ml:dataset:build:historical -- --competition "Premier League" --country Eng
 pnpm ml:models:train
 pnpm ml:models:evaluate
 pnpm ml:models:compare
+pnpm ml:advanced:train
+pnpm ml:advanced:evaluate
+pnpm ml:advanced:compare
+pnpm ml:advanced:features
 pnpm data:footystats:discover:cups
 pnpm data:footystats:plan:cups
 pnpm data:footystats:import:cups
@@ -152,7 +156,7 @@ Other commands:
 ## Current limitations
 
 - No accounts, payments, live betting, or bookmaker connections.
-- Statistical models produce probabilities. They do not recommend bets, calculate expected value, or claim profit. Definitions are in [docs/model-evaluation.md](docs/model-evaluation.md).
+- Statistical models produce probabilities. They do not recommend bets, calculate expected value, or claim profit. Definitions are in [docs/model-evaluation.md](docs/model-evaluation.md). XGBoost and LightGBM probabilities follow the same rule and are documented in [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).
 - FootyStats odds from this importer have no provider timestamp, so they are not usable as pre-match prices and are not model inputs.
 - Cross-provider entity resolution is not implemented. The same club from two sources remains two teams until a later mapping step.
 - StatsBomb events and lineups are not imported.
@@ -162,6 +166,8 @@ Other commands:
 
 ## Next phases
 
-1. Import the discovered cup seasons with `--execute` after reviewing the dry-run plan.
-2. Rebuild `cross_competition_v1` and compare variants on walk-forward seasons. Do not tune on the exposed 2024/2025 and 2025/2026 block.
-3. Phase 4 can fit a tree model on variant B or C. It should not place bets or treat a probability as a certain result.
+1. Log prospective predictions before kickoff for the ongoing season. Do not treat 2024/2025 or 2025/2026 as an untouched holdout.
+2. Decide whether a calibration layer is worth adding from the separated temperature experiment in `services/ml/artifacts/advanced-ml/reports/calibration.json`.
+3. Keep ensembles out until a single model has a prospective ledger. Do not add betting recommendations.
+
+Gradient-boosted training and the chronological comparison are documented in [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md) and [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).

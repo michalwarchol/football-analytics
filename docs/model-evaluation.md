@@ -57,6 +57,8 @@ A model can have a better log loss than the historical baseline and still be poo
 
 Walk-forward metrics use the frozen hyperparameters and a predeclared expanding season window. They are a second view of stability, not a second chance to pick parameters.
 
+Phase 4 gradient-boosted models use these same definitions and the same season roles. Their reports are described in [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).
+
 ## Phase 4 periods
 
 | Role | Seasons |
