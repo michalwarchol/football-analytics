@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { normalizeFootyStatsMatches } from "../src/ingestion/footystats/normalize.js";
+import { isProviderPlaceholderScore } from "../src/ingestion/footystats/unplayed-score.js";
 
 const fixturePath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -117,6 +118,110 @@ describe("FootyStats normalization", () => {
     expect(dataset.issues.some((issue) => issue.code === "invalid_odds" && issue.field === "odds_ft_1")).toBe(true);
     expect(dataset.issues.some((issue) => issue.code === "invalid_odds" && issue.field === "odds_ft_2")).toBe(true);
     expect(dataset.issues.some((issue) => issue.field === "odds_ft_x")).toBe(false);
+  });
+
+  it("does not store a cancelled 0-0 placeholder as a regulation result", () => {
+    const [first] = loadMatches();
+    expect(first).toBeDefined();
+    const dataset = normalizeFootyStatsMatches(
+      [
+        {
+          ...first,
+          id: 91001,
+          status: "canceled",
+          homeGoalCount: 0,
+          awayGoalCount: 0,
+          homeGoals: [],
+          awayGoals: [],
+          team_a_shots: -1,
+          team_b_shots: -1,
+          team_a_shotsOnTarget: -1,
+          team_b_shotsOnTarget: -1,
+          team_a_xg: 0,
+          team_b_xg: 0,
+        },
+      ],
+      context,
+    );
+    const match = dataset.matches[0];
+    expect(match?.status).toBe("CANCELLED");
+    expect(match?.homeGoals).toBeNull();
+    expect(match?.awayGoals).toBeNull();
+    expect(match?.scoreSemantics).toBe("UNKNOWN");
+    expect(match?.reportedHomeGoals).toBeNull();
+    expect(match?.statistics).toEqual([]);
+  });
+
+  it("keeps a finished 0-0 and treats a missing shot sentinel as a null xG", () => {
+    const [first] = loadMatches();
+    expect(first).toBeDefined();
+    const finished = normalizeFootyStatsMatches(
+      [
+        {
+          ...first,
+          id: 91002,
+          status: "complete",
+          homeGoalCount: 0,
+          awayGoalCount: 0,
+          homeGoals: [],
+          awayGoals: [],
+        },
+      ],
+      context,
+    );
+    expect(finished.matches[0]?.status).toBe("FINISHED");
+    expect(finished.matches[0]?.homeGoals).toBe(0);
+    expect(finished.matches[0]?.awayGoals).toBe(0);
+    expect(finished.matches[0]?.scoreSemantics).toBe("REGULATION");
+
+    const missingShots = normalizeFootyStatsMatches(
+      [
+        {
+          ...first,
+          id: 91003,
+          status: "complete",
+          homeGoalCount: 1,
+          awayGoalCount: 0,
+          team_a_shots: -1,
+          team_b_shots: -1,
+          team_a_xg: 0,
+          team_b_xg: 0,
+        },
+      ],
+      context,
+    );
+    const stats = missingShots.matches[0]?.statistics ?? [];
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats.every((stat) => stat.shots === null && stat.xG === null && stat.xGA === null)).toBe(true);
+  });
+
+  it("accepts only the provider placeholder signature for a stored 0-0 repair", () => {
+    const placeholder = {
+      status: "CANCELLED",
+      homeGoals: 0,
+      awayGoals: 0,
+      providerStatus: "canceled",
+      homeGoalCount: 0,
+      awayGoalCount: 0,
+      homeGoalMinutes: [],
+      awayGoalMinutes: [],
+      homeShots: -1,
+      awayShots: "-1",
+      explicitHomeFt: null,
+      explicitAwayFt: null,
+    };
+    expect(isProviderPlaceholderScore(placeholder)).toBe(true);
+    expect(isProviderPlaceholderScore({ ...placeholder, status: "FINISHED" })).toBe(false);
+    expect(isProviderPlaceholderScore({ ...placeholder, homeGoals: 1 })).toBe(false);
+    expect(isProviderPlaceholderScore({ ...placeholder, homeShots: 4 })).toBe(false);
+    expect(isProviderPlaceholderScore({ ...placeholder, providerStatus: "complete" })).toBe(false);
+    expect(
+      isProviderPlaceholderScore({
+        ...placeholder,
+        status: "SCHEDULED",
+        providerStatus: "incomplete",
+      }),
+    ).toBe(true);
   });
 
   it("rejects a match whose competition_id is not the requested season id", () => {

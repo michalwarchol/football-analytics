@@ -24,6 +24,7 @@ LEAGUE_CRITICAL = (
     "leakage.availability_provenance",
     "models.probabilities",
     "models.duplicate_predictions",
+    "models.prediction_ledger",
     "models.score_normalization",
     "evaluation.split_overlap",
     "evaluation.future_labels",
@@ -31,6 +32,7 @@ LEAGUE_CRITICAL = (
     "evaluation.metric_definitions",
     "evaluation.targets",
     "evaluation.exposed_holdout",
+    "evaluation.phase4_protocol",
     "reproducibility.dataset",
     "reproducibility.artifacts_preserved",
 )

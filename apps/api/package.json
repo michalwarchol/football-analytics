@@ -23,7 +23,8 @@
     "footystats:cups:discover": "tsx src/cli/footystats-cups.ts discover",
     "footystats:cups:plan": "tsx src/cli/footystats-cups.ts plan",
     "footystats:cups:import": "tsx src/cli/footystats-cups.ts import",
-    "footystats:cups:coverage": "tsx src/cli/footystats-cups.ts coverage"
+    "footystats:cups:coverage": "tsx src/cli/footystats-cups.ts coverage",
+    "repair:unplayed-scores": "tsx src/cli/repair-unplayed-scores.ts"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

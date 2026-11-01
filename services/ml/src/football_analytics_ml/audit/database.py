@@ -562,7 +562,11 @@ def _identity(engine: Engine, payload: dict[str, Any]) -> list[Check]:
                 "More than one team row shares a normalized name and country. They were not merged.",
                 affected_count=len(duplicate_names),
                 record_ids=sample_ids([team_id for row in duplicate_names for team_id in row["team_ids"]]),
-                evidence={"groups": duplicate_names},
+                evidence={
+            "groups": duplicate_names,
+            "domestic_league_matches": _duplicate_league_matches(engine),
+            "resolution": "Name similarity alone is not a merge. These groups were left as separate team rows.",
+        },
                 recommended_action="Treat similar names as a review queue. Automatic merging is unsafe.",
                 severity="minor",
             )
@@ -590,6 +594,31 @@ def _identity(engine: Engine, payload: dict[str, Any]) -> list[Check]:
         )
     )
     return checks
+
+
+def _duplicate_league_matches(engine: Engine) -> int:
+    value = scalar(
+        engine,
+        """
+        WITH duplicate_teams AS (
+          SELECT id
+          FROM "Team"
+          WHERE (lower(name), COALESCE(country, '')) IN (
+            SELECT lower(name), COALESCE(country, '')
+            FROM "Team"
+            GROUP BY 1, 2
+            HAVING COUNT(*) > 1
+          )
+        )
+        SELECT COUNT(*)
+        FROM "Match" m
+        JOIN "Season" s ON s.id = m."seasonId"
+        JOIN "Competition" c ON c.id = s."competitionId"
+        WHERE c.category::text = 'DOMESTIC_LEAGUE'
+          AND (m."homeTeamId" IN (SELECT id FROM duplicate_teams) OR m."awayTeamId" IN (SELECT id FROM duplicate_teams))
+        """,
+    )
+    return int(value)
 
 
 def _group_issues(rows: list[dict[str, Any]], key: str) -> dict[str, int]:
