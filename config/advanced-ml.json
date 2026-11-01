@@ -1,0 +1,113 @@
+{
+  "config_version": "1.0.0",
+  "dataset_dir": "services/ml/data/processed/cross-competition",
+  "artifact_dir": "services/ml/artifacts/advanced-ml",
+  "random_seed": 42,
+  "n_jobs": 4,
+  "early_stopping_rounds": 25,
+  "minimum_segment_matches": 80,
+  "missing_indicator_min_rate": 0.01,
+  "missing_indicator_max_rate": 0.99,
+  "walk_forward_min_train_seasons": 4,
+  "bootstrap_resamples": 400,
+  "permutation_repeats": 1,
+  "train_seasons": [
+    "2016/2017",
+    "2017/2018",
+    "2018/2019",
+    "2019/2020",
+    "2020/2021",
+    "2021/2022",
+    "2022/2023"
+  ],
+  "validation_seasons": ["2023/2024"],
+  "exposed_seasons": ["2024/2025", "2025/2026"],
+  "xgboost_grid": [
+    {
+      "learning_rate": 0.05,
+      "max_depth": 3,
+      "min_child_weight": 20,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "reg_alpha": 0.0,
+      "n_estimators": 200
+    },
+    {
+      "learning_rate": 0.08,
+      "max_depth": 4,
+      "min_child_weight": 10,
+      "subsample": 0.8,
+      "colsample_bytree": 0.7,
+      "reg_lambda": 1.5,
+      "reg_alpha": 0.0,
+      "n_estimators": 200
+    },
+    {
+      "learning_rate": 0.05,
+      "max_depth": 2,
+      "min_child_weight": 40,
+      "subsample": 0.9,
+      "colsample_bytree": 0.9,
+      "reg_lambda": 2.0,
+      "reg_alpha": 0.1,
+      "n_estimators": 250
+    },
+    {
+      "learning_rate": 0.1,
+      "max_depth": 3,
+      "min_child_weight": 15,
+      "subsample": 0.7,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "reg_alpha": 0.0,
+      "n_estimators": 160
+    }
+  ],
+  "lightgbm_grid": [
+    {
+      "learning_rate": 0.05,
+      "num_leaves": 15,
+      "max_depth": 4,
+      "min_child_samples": 40,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "reg_alpha": 0.0,
+      "n_estimators": 200
+    },
+    {
+      "learning_rate": 0.08,
+      "num_leaves": 31,
+      "max_depth": 6,
+      "min_child_samples": 20,
+      "subsample": 0.8,
+      "colsample_bytree": 0.7,
+      "reg_lambda": 1.5,
+      "reg_alpha": 0.0,
+      "n_estimators": 200
+    },
+    {
+      "learning_rate": 0.05,
+      "num_leaves": 7,
+      "max_depth": 3,
+      "min_child_samples": 60,
+      "subsample": 0.9,
+      "colsample_bytree": 0.9,
+      "reg_lambda": 2.0,
+      "reg_alpha": 0.1,
+      "n_estimators": 250
+    },
+    {
+      "learning_rate": 0.1,
+      "num_leaves": 15,
+      "max_depth": 5,
+      "min_child_samples": 30,
+      "subsample": 0.7,
+      "colsample_bytree": 0.8,
+      "reg_lambda": 1.0,
+      "reg_alpha": 0.0,
+      "n_estimators": 160
+    }
+  ]
+}

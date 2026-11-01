@@ -1,10 +1,11 @@
 [project]
 name = "football-analytics-ml"
 version = "0.1.0"
-description = "Foundation for football dataset building, features, and future pre-match models."
+description = "Point-in-time football datasets, statistical baselines, and gradient-boosted pre-match probabilities."
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
+  "lightgbm>=4.7.0",
   "numpy>=2",
   "pandas>=2.2",
   "psycopg[binary]>=3.2",
@@ -14,6 +15,7 @@ dependencies = [
   "scipy>=1.14",
   "sqlalchemy>=2.0",
   "uvicorn>=0.32",
+  "xgboost>=3.4.1",
 ]
 
 [dependency-groups]
