@@ -36,6 +36,10 @@ TABLES = (
     "DataIngestionRun",
     "HistoricalImportCheckpoint",
     "HistoricalImportAttempt",
+    "MatchObservation",
+    "DeployedModel",
+    "ProspectivePrediction",
+    "ProspectiveOutcome",
 )
 
 
@@ -283,6 +287,123 @@ class FootballRepository:
             for row in self._rows(sql, {"competition_id": competition_id})
         ]
 
+    def load_all_matches(self) -> list[MatchRecord]:
+        sql = text(
+            """
+            SELECT
+              m.id AS match_id,
+              c.id AS competition_id,
+              c.name AS competition_name,
+              s.id AS season_id,
+              s.name AS season_name,
+              m."homeTeamId" AS home_team_id,
+              m."awayTeamId" AS away_team_id,
+              ht.name AS home_team_name,
+              at.name AS away_team_name,
+              m."kickoffTime" AS kickoff_time,
+              m."kickoffPrecision"::text AS kickoff_precision,
+              m.status::text AS status,
+              m."homeGoals" AS home_goals,
+              m."awayGoals" AS away_goals,
+              c.category::text AS competition_category,
+              m."scoreSemantics"::text AS score_semantics,
+              m."neutralVenue" AS neutral_venue,
+              m."noHomeAway" AS no_home_away,
+              m."extraTimeMinutes" AS extra_time_minutes
+            FROM "Match" m
+            JOIN "Season" s ON s.id = m."seasonId"
+            JOIN "Competition" c ON c.id = s."competitionId"
+            JOIN "Team" ht ON ht.id = m."homeTeamId"
+            JOIN "Team" at ON at.id = m."awayTeamId"
+            ORDER BY m."kickoffTime" ASC, m.id ASC
+            """
+        )
+        return [_match_record(row) for row in self._rows(sql, {})]
+
+    def load_all_match_statistics(self, provider: str) -> list[TeamMatchStatistic]:
+        sql = text(
+            """
+            SELECT
+              ms."matchId" AS match_id,
+              ms."teamId" AS team_id,
+              ds.identifier AS data_source_identifier,
+              ms.shots AS shots,
+              ms."shotsOnTarget" AS shots_on_target,
+              ms.corners AS corners,
+              ms."xG" AS xg,
+              ms."xGA" AS xga
+            FROM "MatchStatistics" ms
+            JOIN "DataSource" ds ON ds.id = ms."dataSourceId"
+            WHERE ds.identifier = :provider
+            ORDER BY ms."matchId" ASC, ms."teamId" ASC
+            """
+        )
+        return [
+            TeamMatchStatistic(
+                match_id=str(row["match_id"]),
+                team_id=str(row["team_id"]),
+                data_source_identifier=str(row["data_source_identifier"]),
+                shots=_optional_int(row["shots"]),
+                shots_on_target=_optional_int(row["shots_on_target"]),
+                corners=_optional_int(row["corners"]),
+                xg=_optional_float(row["xg"]),
+                xga=_optional_float(row["xga"]),
+            )
+            for row in self._rows(sql, {"provider": provider})
+        ]
+
+    def load_all_team_snapshots(self) -> list[TeamSnapshotRecord]:
+        sql = text(
+            """
+            SELECT
+              tss.id AS snapshot_id,
+              tss."teamId" AS team_id,
+              tss."seasonId" AS season_id,
+              tss."asOf" AS as_of,
+              tss."publishedAt" AS published_at,
+              tss."fetchedAt" AS fetched_at,
+              tss.availability::text AS availability,
+              ds.identifier AS data_source_identifier,
+              tss.statistics AS statistics
+            FROM "TeamStatisticsSnapshot" tss
+            JOIN "DataSource" ds ON ds.id = tss."dataSourceId"
+            ORDER BY tss.id ASC
+            """
+        )
+        return [
+            TeamSnapshotRecord(
+                snapshot_id=str(row["snapshot_id"]),
+                team_id=str(row["team_id"]),
+                season_id=str(row["season_id"]),
+                as_of=_required_utc(row["as_of"]),
+                published_at=_optional_utc(row["published_at"]),
+                fetched_at=_required_utc(row["fetched_at"]),
+                availability=str(row["availability"]),
+                data_source_identifier=str(row["data_source_identifier"]),
+                statistics=_json_object(row["statistics"]),
+            )
+            for row in self._rows(sql, {})
+        ]
+
+    def load_match_observations(self) -> list[dict[str, object]]:
+        sql = text(
+            """
+            SELECT
+              id,
+              "matchId" AS match_id,
+              "eventTime" AS event_time,
+              "publishedAt" AS published_at,
+              "fetchedAt" AS fetched_at,
+              "firstObservedAt" AS first_observed_at,
+              status::text AS status,
+              "homeGoals" AS home_goals,
+              "awayGoals" AS away_goals
+            FROM "MatchObservation"
+            ORDER BY "firstObservedAt" ASC, id ASC
+            """
+        )
+        return [dict(row) for row in self._rows(sql, {})]
+
     def provenance(self, provider: str) -> dict[str, object]:
         run_sql = text(
             """
@@ -315,6 +436,30 @@ class FootballRepository:
     def _rows(self, statement: object, parameters: Mapping[str, object]) -> list[Mapping[str, object]]:
         with self.engine.connect() as connection:
             return list(connection.execute(statement, parameters).mappings())
+
+
+def _match_record(row: Mapping[str, object]) -> MatchRecord:
+    return MatchRecord(
+        match_id=str(row["match_id"]),
+        competition_id=str(row["competition_id"]),
+        competition_name=str(row["competition_name"]),
+        season_id=str(row["season_id"]),
+        season_name=str(row["season_name"]),
+        home_team_id=str(row["home_team_id"]),
+        away_team_id=str(row["away_team_id"]),
+        home_team_name=str(row["home_team_name"]),
+        away_team_name=str(row["away_team_name"]),
+        kickoff_time=_required_utc(row["kickoff_time"]),
+        kickoff_precision=str(row["kickoff_precision"]),
+        status=str(row["status"]),
+        home_goals=_optional_int(row["home_goals"]),
+        away_goals=_optional_int(row["away_goals"]),
+        competition_category=None if row["competition_category"] is None else str(row["competition_category"]),
+        score_semantics=None if row["score_semantics"] is None else str(row["score_semantics"]),
+        neutral_venue=None if row["neutral_venue"] is None else bool(row["neutral_venue"]),
+        no_home_away=None if row["no_home_away"] is None else bool(row["no_home_away"]),
+        extra_time_minutes=_optional_int(row["extra_time_minutes"]),
+    )
 
 
 def _required_utc(value: object) -> datetime:

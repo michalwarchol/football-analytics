@@ -24,7 +24,9 @@
     "footystats:cups:plan": "tsx src/cli/footystats-cups.ts plan",
     "footystats:cups:import": "tsx src/cli/footystats-cups.ts import",
     "footystats:cups:coverage": "tsx src/cli/footystats-cups.ts coverage",
-    "repair:unplayed-scores": "tsx src/cli/repair-unplayed-scores.ts"
+    "repair:unplayed-scores": "tsx src/cli/repair-unplayed-scores.ts",
+    "current:plan": "tsx src/cli/current-season.ts plan",
+    "current:sync": "tsx src/cli/current-season.ts sync"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

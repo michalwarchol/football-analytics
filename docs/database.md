@@ -80,3 +80,7 @@ WHERE "playerId" = $player AND "observedAt" < $cutoff;
 ```
 
 Use a kickoff as `$cutoff` only when `Match.kickoffPrecision` is `INSTANT`. Do not join `MatchStatistics` for match `M` into the feature vector for match `M`. `UNKNOWN` and `RECONSTRUCTED` snapshots stay in the table and stay out of that query.
+
+## Prospective ledger
+
+`MatchObservation` is append-only. `publishedAt` stays null when the provider did not send a publication time. `ProspectivePrediction` stores one pre-match probability vector. A trigger rejects changes to those probabilities and to the creation time, cutoff, and feature snapshot. `ProspectiveOutcome` holds the later result used for evaluation. `DeployedModel` is one frozen artifact version. Details are in [prospective predictions](prospective-predictions.md).

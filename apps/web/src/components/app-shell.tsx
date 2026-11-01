@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const links = [
   { href: "/", label: "Dashboard" },
   { href: "/matches", label: "Matches" },
+  { href: "/predictions", label: "Predictions" },
   { href: "/teams", label: "Teams" },
   { href: "/data-sources", label: "Data sources" },
 ];
@@ -18,7 +19,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div>
           <p className="text-xs font-medium tracking-[0.18em] text-accent uppercase">Pre-match</p>
           <h1 className="text-2xl font-semibold tracking-tight">Football Analytics</h1>
-          <p className="mt-1 text-sm text-muted">Local data workspace. No predictions and no betting.</p>
+          <p className="mt-1 text-sm text-muted">Pre-match probabilities are estimates, not guaranteed results. No betting.</p>
         </div>
         <nav className="flex flex-wrap gap-2">
           {links.map((link) => {

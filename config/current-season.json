@@ -1,0 +1,35 @@
+{
+  "provider": "footystats",
+  "season": "2026/2027",
+  "leagues": [
+    { "name": "Premier League", "country": "England" },
+    { "name": "La Liga", "country": "Spain" },
+    { "name": "Serie A", "country": "Italy" },
+    { "name": "Bundesliga", "country": "Germany" },
+    { "name": "Ligue 1", "country": "France" }
+  ],
+  "cups": [
+    "UEFA Champions League",
+    "UEFA Europa League",
+    "UEFA Conference League",
+    "FA Cup",
+    "EFL Cup",
+    "Copa del Rey",
+    "DFB-Pokal",
+    "Coppa Italia",
+    "Coupe de France"
+  ],
+  "includeMatchStatistics": true,
+  "includeTeamStatistics": true,
+  "includePlayerStatistics": false,
+  "includeOdds": false,
+  "dryRun": true,
+  "refreshCompleted": true,
+  "batchSize": 1000,
+  "maxConcurrency": 1,
+  "minIntervalMs": 350,
+  "timeoutMs": 20000,
+  "maxRetries": 3,
+  "leagueManifest": "data/footystats/current-season-discovery.json",
+  "cupManifest": "data/footystats/current-cup-discovery.json"
+}

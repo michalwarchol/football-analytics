@@ -6,7 +6,7 @@ Private, local workspace for pre-match football data. Phase 1 stores matches. Ph
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), [docs/model-evaluation.md](docs/model-evaluation.md), [docs/cross-competition-data.md](docs/cross-competition-data.md), [docs/cross-competition-features.md](docs/cross-competition-features.md), [docs/cross-competition-models.md](docs/cross-competition-models.md), [docs/cross-competition-evaluation.md](docs/cross-competition-evaluation.md), [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md), and [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), [docs/model-evaluation.md](docs/model-evaluation.md), [docs/cross-competition-data.md](docs/cross-competition-data.md), [docs/cross-competition-features.md](docs/cross-competition-features.md), [docs/cross-competition-models.md](docs/cross-competition-models.md), [docs/cross-competition-evaluation.md](docs/cross-competition-evaluation.md), [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md), [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md), [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -95,6 +95,13 @@ pnpm data:coverage:cups
 pnpm ml:dataset:build:cross-competition
 pnpm ml:models:train:context
 pnpm ml:models:ablation
+pnpm data:current:plan
+pnpm data:current:sync -- --execute
+pnpm ml:prospective:freeze
+pnpm ml:prospective:predict
+pnpm ml:prospective:predict -- --execute
+pnpm ml:prospective:evaluate
+pnpm ml:prospective:report
 ```
 
 Cup imports stay in dry-run until `--execute` is added. League-only features are unchanged. Cross-competition features are the separate `cross_competition_v1` set.
@@ -123,6 +130,11 @@ Read-only routes:
 - `GET /api/data-sources`
 - `GET /api/ingestion-runs`
 - `GET /api/statistics/overview`
+- `GET /api/fixtures/upcoming`
+- `GET /api/predictions`
+- `GET /api/predictions/:id`
+- `GET /api/predictions/evaluation`
+- `GET /api/models/prospective`
 
 Match listing accepts `page`, `pageSize` (max 100), `status`, `competitionId`, `seasonId`, `teamId`, `from`, `to`, and `search`. Imports are CLI-only.
 
@@ -164,10 +176,14 @@ Other commands:
 - The dashboard is an inspection tool, not a betting screen.
 - The result-availability delay used by features and models is an assumption, not a recorded publication time.
 
+## Prospective ledger
+
+`pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync -- --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run. `--execute` stores probabilities with the real clock time. The procedure, the frozen XGBoost C and Elo versions, and the monitoring reports are in [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
+
 ## Next phases
 
-1. Log prospective predictions before kickoff for the ongoing season. Do not treat 2024/2025 or 2025/2026 as an untouched holdout.
+1. Collect prospective predictions before 2026/2027 kickoffs and score them after the matches finish. Do not treat 2024/2025 or 2025/2026 as an untouched holdout.
 2. Decide whether a calibration layer is worth adding from the separated temperature experiment in `services/ml/artifacts/advanced-ml/reports/calibration.json`.
-3. Keep ensembles out until a single model has a prospective ledger. Do not add betting recommendations.
+3. Keep ensembles out until the prospective ledger has a completed sample. Do not add betting recommendations.
 
 Gradient-boosted training and the chronological comparison are documented in [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md) and [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).

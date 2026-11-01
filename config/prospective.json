@@ -1,0 +1,69 @@
+{
+  "deployment_version": "1.0.0",
+  "season": "2026/2027",
+  "models": ["xgboost_c", "elo"],
+  "default_lead_hours": 24,
+  "supported_lead_hours": [24, 6, 1],
+  "early_window_hours": 3,
+  "result_availability_delay_hours": 3,
+  "statistics_provider": "footystats",
+  "block_on_unverified_history": false,
+  "block_when_freshness": ["BLOCKED"],
+  "stale_fetch_hours": 48,
+  "scheduler_enabled": false,
+  "feature_parity_version": "1.0.0",
+  "justified_feature_differences": [],
+  "xgboost_c": {
+    "source_dir": "services/ml/artifacts/advanced-ml/models/xgboost_C",
+    "dataset_variant": "C",
+    "training_period": [
+      "2016/2017",
+      "2017/2018",
+      "2018/2019",
+      "2019/2020",
+      "2020/2021",
+      "2021/2022",
+      "2022/2023"
+    ],
+    "hyperparameters": {
+      "learning_rate": 0.05,
+      "max_depth": 2,
+      "min_child_weight": 40,
+      "subsample": 0.9,
+      "colsample_bytree": 0.9,
+      "reg_lambda": 2.0,
+      "reg_alpha": 0.1,
+      "n_estimators": 101,
+      "n_estimators_cap": 250
+    }
+  },
+  "elo": {
+    "source_file": "services/ml/artifacts/models/elo_baseline/model.json",
+    "dataset_variant": "elo",
+    "selection_train_seasons": [
+      "2016/2017",
+      "2017/2018",
+      "2018/2019",
+      "2019/2020",
+      "2020/2021",
+      "2021/2022",
+      "2022/2023"
+    ],
+    "refit_seasons": [
+      "2016/2017",
+      "2017/2018",
+      "2018/2019",
+      "2019/2020",
+      "2020/2021",
+      "2021/2022",
+      "2022/2023",
+      "2023/2024"
+    ],
+    "excluded_from_fit": ["2024/2025", "2025/2026"],
+    "hyperparameters": {
+      "regularization_c": 10.0,
+      "elo_k_factor": 20.0,
+      "elo_home_advantage": 100.0
+    }
+  }
+}
