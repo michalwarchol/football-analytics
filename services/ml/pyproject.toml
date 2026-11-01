@@ -7,8 +7,11 @@ dependencies = [
   "fastapi>=0.115",
   "numpy>=2",
   "pandas>=2.2",
+  "psycopg[binary]>=3.2",
+  "pyarrow>=17",
   "pydantic>=2",
   "scikit-learn>=1.5",
+  "sqlalchemy>=2.0",
   "uvicorn>=0.32",
 ]
 
@@ -30,3 +33,4 @@ packages = ["src/football_analytics_ml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src", "tests"]

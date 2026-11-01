@@ -39,6 +39,7 @@ pnpm --filter @football-analytics/database build
 | `pnpm typecheck` | Typecheck libraries, API, and web |
 | `pnpm test` | API tests against `football_analytics_test`, then pytest |
 | `pnpm db:studio` | Prisma Studio |
+| `pnpm ml:dataset:build -- --competition "Premier League" --season "2018/2019"` | Read-only point-in-time Parquet dataset |
 
 Swagger is at [http://127.0.0.1:3001/api/docs](http://127.0.0.1:3001/api/docs).
 

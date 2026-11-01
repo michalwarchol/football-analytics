@@ -20,5 +20,7 @@ apps/api/src/generated
 *.log
 services/ml/.venv
 services/ml/**/__pycache__
+services/ml/data/processed/**
+!services/ml/data/processed/.gitkeep
 .idea
 .vscode

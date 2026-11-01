@@ -1,12 +1,12 @@
 # Football Analytics
 
-Private, local workspace for pre-match football data. Phase 1 stores matches, checks them, and shows them. It does not predict results, calculate bets, or require a paid data subscription.
+Private, local workspace for pre-match football data. Phase 1 stores matches, checks them, and shows them. Phase 2 builds a point-in-time historical training table. The application does not predict results, calculate bets, or require a paid data subscription.
 
 ## Architecture
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), and [docs/data-sources.md](docs/data-sources.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), and [docs/historical-datasets.md](docs/historical-datasets.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -75,6 +75,7 @@ pnpm db:migrate
 pnpm db:generate
 pnpm db:seed
 pnpm data:ingest:footystats:demo
+pnpm ml:dataset:build -- --competition "Premier League" --season "2018/2019" --cutoff-hours 24
 ```
 
 `pnpm dev` starts the API and the dashboard. Start Python separately:
@@ -108,6 +109,22 @@ Match listing accepts `page`, `pageSize` (max 100), `status`, `competitionId`, `
 
 `pnpm data:ingest:footystats:demo` requests the documented Premier League 2018/2019 demonstration feed (`season_id=1625`, key `example`). Running it again does not duplicate matches, teams, or seasons.
 
+## Historical training table
+
+After that import, build the point-in-time dataset. The command only reads PostgreSQL. It does not call a provider and it does not need an API key.
+
+```bash
+pnpm ml:dataset:build -- \
+  --competition "Premier League" \
+  --season "2018/2019" \
+  --cutoff-hours 24 \
+  --output services/ml/data/processed
+```
+
+This writes `services/ml/data/processed/training_dataset.parquet`, `dataset_metadata.json`, and `data_quality_report.json`. Those generated files are gitignored. The default cutoff is 24 hours before kickoff. Feature rules, the Elo defaults, and the leakage limits are in [docs/feature-engineering.md](docs/feature-engineering.md) and [docs/historical-datasets.md](docs/historical-datasets.md).
+
+One season is enough to check the pipeline. It is not enough evidence of model performance. No model is trained by this command.
+
 Other commands:
 
 - `pnpm data:ingest:footystats` for a keyed import. It exits if `FOOTYSTATS_API_KEY` is missing.
@@ -118,7 +135,7 @@ Other commands:
 ## Current limitations
 
 - No accounts, payments, live betting, or bookmaker connections.
-- No prediction models, calibration, expected value, or backtests.
+- No prediction models, calibration, expected value, or backtests. The Phase 2 dataset is an input for a later model, not a prediction.
 - FootyStats odds from this importer have no provider timestamp, so they are not usable as pre-match prices.
 - Cross-provider entity resolution is not implemented. The same club from two sources remains two teams until a later mapping step.
 - StatsBomb events and lineups are not imported.
@@ -128,7 +145,6 @@ Other commands:
 ## Next phases
 
 1. Import more historical seasons with an explicit key and keep the raw responses.
-2. Build point-in-time team and player features from matches strictly before each kickoff.
-3. Add a baseline statistical model and evaluate calibration before any market comparison.
-4. Store bookmaker odds only when the capture time is known, then calculate expected value and backtest it.
-5. Keep stating uncertainty. A high probability or a positive expected value is not a promise of profit.
+2. Add a baseline statistical model on the point-in-time table and evaluate calibration before any market comparison. Fit preprocessing and Elo parameters on training rows only.
+3. Store bookmaker odds only when the capture time is known, then calculate expected value and backtest it.
+4. Keep stating uncertainty. A high probability or a positive expected value is not a promise of profit.

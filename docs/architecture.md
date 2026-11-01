@@ -1,6 +1,6 @@
 # Architecture
 
-Football Analytics is a private, single-user workspace for pre-match football data. Phase 1 stores data, checks it, and shows it. It does not train models or recommend bets.
+Football Analytics is a private, single-user workspace for pre-match football data. Phase 1 stores data, checks it, and shows it. Phase 2 builds a point-in-time training table in `services/ml`. It does not train models or recommend bets.
 
 ## Applications
 
@@ -10,7 +10,7 @@ Football Analytics is a private, single-user workspace for pre-match football da
 | `apps/api` | NestJS REST API, ingestion commands, and provider adapters. |
 | `packages/database` | Prisma schema, generated client, and seed. |
 | `packages/shared` | Response types shared by the API and the dashboard. |
-| `services/ml` | FastAPI process for later dataset building and models. |
+| `services/ml` | Read-only dataset builder and a FastAPI health process. Models are not served. |
 
 PostgreSQL runs in Docker and is bound to `127.0.0.1:5433`. The TypeScript apps and the Python service run on the host, also on localhost.
 
@@ -71,6 +71,8 @@ Match statistics describe the completed match. They can be used only as the targ
 
 Positive expected value, once it is calculated in a later phase, will not be treated as guaranteed profit. A probability is an estimate.
 
-## Later model shape
+## Dataset builder
 
-`services/ml` has directories for datasets, features, models, backtesting, and evaluation. Those packages are empty on purpose. Models will be added only after the stored history is large enough to test them without leakage.
+`pnpm ml:dataset:build` reads PostgreSQL through SQLAlchemy in a read-only session and writes Parquet under `services/ml/data/processed/`. The builder is described in [feature engineering](feature-engineering.md) and [historical datasets](historical-datasets.md).
+
+Model, backtesting, and evaluation packages are still empty. Models wait until more than one season is stored and until preprocessing is fitted on training rows only.
