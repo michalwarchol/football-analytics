@@ -12,7 +12,7 @@ preprocessing.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 
@@ -158,3 +158,151 @@ def _as_utc(value: datetime) -> pd.Timestamp:
     if stamp.tzinfo is None:
         return stamp.tz_localize("UTC")
     return stamp.tz_convert("UTC")
+
+
+def infer_ongoing_season_names(names: Sequence[str], today: date | datetime) -> list[str]:
+    """Seasons that should not be used as a completed evaluation period.
+
+    A split season YYYY/ZZZZ is treated as finished on 1 July of ZZZZ. That is a
+    scheduling assumption for leagues that end in May, not a provider status.
+    A calendar season is ongoing throughout that calendar year.
+    """
+    day = today.date() if isinstance(today, datetime) else today
+    ongoing: list[str] = []
+    for name in names:
+        if _season_is_ongoing(str(name), day):
+            ongoing.append(str(name))
+    return ongoing
+
+
+def reserve_recent_complete_seasons(
+    frame: pd.DataFrame,
+    *,
+    test_seasons: int,
+    validation_seasons: int = 1,
+    ongoing_season_names: Sequence[str] = (),
+    season_column: str = "season_id",
+    season_name_column: str = "season_name",
+    kickoff_column: str = "kickoff_time",
+) -> ChronologicalSplit:
+    """Hold out the most recent completed seasons and keep an earlier validation block.
+
+    Ongoing seasons are removed before the assignment. They are not the test set.
+    """
+    if test_seasons < 1:
+        raise ValueError("test_seasons must be positive")
+    if validation_seasons < 0:
+        raise ValueError("validation_seasons must be zero or positive")
+    working, exclusion_note = _without_ongoing(frame, ongoing_season_names, season_name_column)
+    if working.empty:
+        raise ValueError("No completed seasons remain after excluding the ongoing season")
+    order = _season_order(working, season_column, kickoff_column)
+    if len(order) < test_seasons + validation_seasons + 1:
+        raise ValueError("Not enough completed seasons for the requested split")
+    test_ids = order[-test_seasons:]
+    if validation_seasons:
+        validation_ids = order[-(test_seasons + validation_seasons) : -test_seasons]
+    else:
+        validation_ids = []
+    train_ids = order[: len(order) - test_seasons - validation_seasons]
+    split = split_by_seasons(
+        working,
+        train_seasons=train_ids,
+        validation_seasons=validation_ids,
+        test_seasons=test_ids,
+        season_column=season_column,
+        kickoff_column=kickoff_column,
+    )
+    return _with_note(split, exclusion_note)
+
+
+def walk_forward_season_splits(
+    frame: pd.DataFrame,
+    *,
+    min_train_seasons: int,
+    validation_seasons: int = 1,
+    test_seasons: int = 1,
+    ongoing_season_names: Sequence[str] = (),
+    season_column: str = "season_id",
+    season_name_column: str = "season_name",
+    kickoff_column: str = "kickoff_time",
+) -> WalkForwardSplit:
+    """Expanding season walk-forward. Evaluation seasons do not overlap."""
+    if min_train_seasons < 1 or test_seasons < 1 or validation_seasons < 0:
+        raise ValueError("min_train_seasons and test_seasons must be positive")
+    working, exclusion_note = _without_ongoing(frame, ongoing_season_names, season_name_column)
+    order = _season_order(working, season_column, kickoff_column)
+    warning = split_warning(working)
+    if exclusion_note:
+        warning = exclusion_note if warning is None else f"{warning} {exclusion_note}"
+    step = validation_seasons + test_seasons
+    folds: list[ChronologicalSplit] = []
+    cursor = min_train_seasons
+    while cursor + step <= len(order):
+        train_ids = order[:cursor]
+        validation_ids = order[cursor : cursor + validation_seasons]
+        test_ids = order[cursor + validation_seasons : cursor + step]
+        selected = set(train_ids + validation_ids + test_ids)
+        subset = working.loc[working[season_column].astype(str).isin(selected)].reset_index(drop=True)
+        split = split_by_seasons(
+            subset,
+            train_seasons=train_ids,
+            validation_seasons=validation_ids,
+            test_seasons=test_ids,
+            season_column=season_column,
+            kickoff_column=kickoff_column,
+        )
+        folds.append(ChronologicalSplit(split.train, split.validation, split.test, warning))
+        cursor += step
+    evaluated: list[str] = []
+    for fold in folds:
+        evaluated.extend(fold.validation["match_id"].astype(str).tolist())
+        evaluated.extend(fold.test["match_id"].astype(str).tolist())
+    if len(evaluated) != len(set(evaluated)):
+        raise ValueError("A match appears in more than one walk-forward evaluation window")
+    if not folds:
+        extra = "Not enough seasons for a walk-forward fold."
+        warning = extra if warning is None else f"{warning} {extra}"
+    return WalkForwardSplit(tuple(folds), warning)
+
+
+def _season_is_ongoing(name: str, today: date) -> bool:
+    parts = name.split("/")
+    if len(parts) == 2 and all(part.isdigit() and len(part) == 4 for part in parts):
+        return today < date(int(parts[1]), 7, 1)
+    if name.isdigit() and len(name) == 4:
+        year = int(name)
+        return date(year, 1, 1) <= today <= date(year, 12, 31)
+    return False
+
+
+def _without_ongoing(
+    frame: pd.DataFrame,
+    ongoing_season_names: Sequence[str],
+    season_name_column: str,
+) -> tuple[pd.DataFrame, str | None]:
+    ongoing = {str(name) for name in ongoing_season_names}
+    if not ongoing:
+        return frame.reset_index(drop=True), None
+    if season_name_column not in frame.columns:
+        raise ValueError("season_name is required to exclude an ongoing season")
+    mask = ~frame[season_name_column].astype(str).isin(ongoing)
+    excluded = sorted(set(frame.loc[~mask, season_name_column].astype(str)))
+    note = None if not excluded else "Excluded ongoing seasons from the evaluation split: " + ", ".join(excluded)
+    return frame.loc[mask].reset_index(drop=True), note
+
+
+def _season_order(frame: pd.DataFrame, season_column: str, kickoff_column: str) -> list[str]:
+    ordered = _ordered(frame, kickoff_column)
+    seen: list[str] = []
+    for season_id in ordered[season_column].astype(str):
+        if season_id not in seen:
+            seen.append(season_id)
+    return seen
+
+
+def _with_note(split: ChronologicalSplit, note: str | None) -> ChronologicalSplit:
+    if not note:
+        return split
+    warning = note if split.warning is None else f"{split.warning} {note}"
+    return ChronologicalSplit(split.train, split.validation, split.test, warning)

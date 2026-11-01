@@ -11,6 +11,7 @@ DataSource
   ├── ProviderEntityMapping ──► Competition | Season | Team | Player | Match
   ├── RawProviderRecord          (separate category: match, statistics, odds, availability, other)
   ├── DataIngestionRun
+  ├── HistoricalImportCheckpoint ── HistoricalImportAttempt
   ├── OddsSnapshot
   ├── TeamStatisticsSnapshot
   ├── PlayerAvailability
@@ -44,6 +45,8 @@ A match requires two different teams. That rule, non-negative scores, statistic 
 | Provider mapping | source, entity type, and external id |
 | Raw payload | source, category, external id, and checksum |
 | Availability | player, team, source, status, effective start, and observed time |
+| Import checkpoint | source, competition key, provider season id, category, and configuration fingerprint |
+| Import attempt | one row per try, kept after a later resume |
 
 The odds unique index is created in SQL because a Prisma `@@unique` would treat two null lines as different prices. Do not drop `OddsSnapshot_market_identity_key`.
 

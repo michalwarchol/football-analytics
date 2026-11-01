@@ -7,12 +7,16 @@ Identifiers and targets are not features. ``home_goals``, ``away_goals``, and
 from dataclasses import asdict, dataclass
 
 FEATURE_SCHEMA_VERSION = "1.0.0"
-DATASET_VERSION = "1.0.0"
+# 1.1.0 adds competition_name and season_name as identifier columns.
+# Feature calculations are unchanged from 1.0.0.
+DATASET_VERSION = "1.1.0"
 
 IDENTIFIER_COLUMNS: tuple[str, ...] = (
     "match_id",
     "competition_id",
+    "competition_name",
     "season_id",
+    "season_name",
     "home_team_id",
     "away_team_id",
     "kickoff_time",

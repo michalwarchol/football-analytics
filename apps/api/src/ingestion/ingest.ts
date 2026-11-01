@@ -17,7 +17,7 @@ export function createFootyStatsProvider(options: FootyStatsClientOptions): Matc
   return {
     identifier: "footystats",
     displayName: "FootyStats",
-    capabilities: { competitions: false, seasons: false, teams: false, matches: true },
+    capabilities: { competitions: true, seasons: true, teams: false, matches: true },
     fetchMatches(request) {
       return client.fetchSeasonMatches(request.seasonExternalId, request.maxPerPage ?? 1000);
     },

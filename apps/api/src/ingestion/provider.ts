@@ -15,5 +15,11 @@ export interface MatchFetchRequest {
 }
 
 export interface MatchFetchProvider extends DataProvider {
-  fetchMatches(request: MatchFetchRequest): Promise<{ matches: unknown[]; fetchedAt: string; pages: number }>;
+  fetchMatches(request: MatchFetchRequest): Promise<{
+    matches: unknown[];
+    fetchedAt: string;
+    pages: number;
+    pagesExpected?: number | null;
+    providerTotalResults?: number | null;
+  }>;
 }

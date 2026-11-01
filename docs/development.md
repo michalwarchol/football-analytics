@@ -40,6 +40,12 @@ pnpm --filter @football-analytics/database build
 | `pnpm test` | API tests against `football_analytics_test`, then pytest |
 | `pnpm db:studio` | Prisma Studio |
 | `pnpm ml:dataset:build -- --competition "Premier League" --season "2018/2019"` | Read-only point-in-time Parquet dataset |
+| `pnpm data:footystats:discover` | Read the documented league list and write a season manifest |
+| `pnpm data:footystats:plan` | Print the import plan and request estimate. Does not download matches |
+| `pnpm data:footystats:backfill -- --dry-run` | Same plan. This is also the default with no flag |
+| `pnpm data:footystats:backfill -- --execute` | Download seasons. Requires `FOOTYSTATS_API_KEY` |
+| `pnpm data:coverage:report` | Coverage and provider-quality status from PostgreSQL |
+| `pnpm ml:dataset:build:historical -- --competition "Premier League" --country England` | Multi-season dataset for the named competitions |
 
 Swagger is at [http://127.0.0.1:3001/api/docs](http://127.0.0.1:3001/api/docs).
 
@@ -92,7 +98,7 @@ pnpm data:ingest:footystats -- \
   --season-name 2018/2019
 ```
 
-`FOOTYSTATS_API_KEY` must be set. The command will not start a large multi-season download by itself.
+`FOOTYSTATS_API_KEY` must be set. The command will not start a large multi-season download by itself. Use `pnpm data:footystats:backfill` for that plan, and pass `--execute` only when the key is a real subscription key. See [historical data acquisition](historical-data-acquisition.md).
 
 A CSV mapping file looks like:
 

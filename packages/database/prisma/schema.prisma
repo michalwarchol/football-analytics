@@ -19,6 +19,7 @@ model DataSource {
   mappings               ProviderEntityMapping[]
   rawRecords             RawProviderRecord[]
   ingestionRuns          DataIngestionRun[]
+  importCheckpoints      HistoricalImportCheckpoint[]
   oddsSnapshots          OddsSnapshot[]
   teamSnapshots          TeamStatisticsSnapshot[]
   availability           PlayerAvailability[]
@@ -432,4 +433,74 @@ model DataIngestionRun {
 
   @@index([dataSourceId, startedAt])
   @@index([status])
+}
+
+/// Resume state for one provider, competition, season, data category, and import configuration.
+/// COMPLETED is written only after every page was fetched and persistence validation succeeded.
+enum HistoricalImportStatus {
+  PENDING
+  RUNNING
+  PARTIAL
+  COMPLETED
+  FAILED
+}
+
+/// A bulk import category. Match statistics, team snapshots, and odds can share one league-matches download.
+/// The checkpoint is still stored per category so a later configuration can resume the categories it asks for.
+enum HistoricalImportCategory {
+  MATCHES
+  MATCH_STATISTICS
+  TEAM_STATISTICS
+  ODDS
+  PLAYER_STATISTICS
+}
+
+model HistoricalImportCheckpoint {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  dataSourceId          String                   @db.Uuid
+  competitionExternalId String
+  competitionName       String
+  competitionCountry    String
+  seasonExternalId      String
+  seasonName            String
+  category              HistoricalImportCategory
+  /// Hash of the import selection. A different include-set does not reuse a completed checkpoint.
+  configFingerprint     String
+  status                HistoricalImportStatus
+  pagesExpected         Int?
+  pagesCompleted        Int                      @default(0)
+  recordsPersisted      Int                      @default(0)
+  /// Provider-reported total, when the response included one. Null means the provider did not say.
+  providerTotalResults  Int?
+  attemptCount          Int                      @default(0)
+  lastError             String?
+  startedAt             DateTime?                @db.Timestamptz(6)
+  completedAt           DateTime?                @db.Timestamptz(6)
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime                 @updatedAt @db.Timestamptz(6)
+  summary               Json?                    @db.JsonB
+
+  dataSource DataSource                @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  attempts   HistoricalImportAttempt[]
+
+  @@unique([dataSourceId, competitionExternalId, seasonExternalId, category, configFingerprint], map: "HistoricalImportCheckpoint_scope_key")
+  @@index([dataSourceId, status])
+  @@index([competitionName, seasonName])
+}
+
+/// One execution against a checkpoint. Failed attempts stay here after a later resume succeeds.
+model HistoricalImportAttempt {
+  id               String                 @id @default(uuid()) @db.Uuid
+  checkpointId     String                 @db.Uuid
+  status           HistoricalImportStatus
+  startedAt        DateTime               @default(now()) @db.Timestamptz(6)
+  completedAt      DateTime?              @db.Timestamptz(6)
+  pagesFetched     Int                    @default(0)
+  recordsPersisted Int                    @default(0)
+  errorMessage     String?
+  summary          Json?                  @db.JsonB
+
+  checkpoint HistoricalImportCheckpoint @relation(fields: [checkpointId], references: [id], onDelete: Cascade)
+
+  @@index([checkpointId, startedAt])
 }

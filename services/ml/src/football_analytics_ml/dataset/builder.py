@@ -115,7 +115,9 @@ def build_training_dataset(
             {
                 "match_id": match.match_id,
                 "competition_id": match.competition_id,
+                "competition_name": match.competition_name,
                 "season_id": match.season_id,
+                "season_name": match.season_name,
                 "home_team_id": match.home_team_id,
                 "away_team_id": match.away_team_id,
                 "kickoff_time": match.kickoff_time,
@@ -393,6 +395,7 @@ def _quality(
         "source_status_counts": dict(sorted(Counter(match.status for match in matches).items())),
         "source_kickoff_precision_counts": dict(sorted(Counter(match.kickoff_precision for match in matches).items())),
         "historical_matches_per_team": per_team,
+        "teams_without_prior_competition_history": _teams_without_prior_history(priors, team_names),
         "prior_match_distribution": {
             "min": min(prior_values) if prior_values else None,
             "median": median(prior_values),
@@ -468,6 +471,13 @@ def _metadata(
             "partial_statistic_policy": "complete window; a null statistic is not averaged and is not replaced with zero",
             "season_boundaries": "history is kept across seasons inside the competition scope",
         },
+        "cross_season": {
+            "elo": "Ratings carry across seasons when offseason_regression is 0. A team with no prior result in scope, including a newly promoted team, starts at the initial rating. No earlier performance is invented.",
+            "rolling": "Windows include earlier matches from every competition in competition_scope, including previous seasons. Other competitions stay out.",
+            "schedule": "days_since_previous_match keeps the real gap, including an offseason. It is not reset to zero at a season boundary.",
+        },
+        "competitions": _identity_rows(matches, "competition"),
+        "seasons": _identity_rows(matches, "season"),
         "date_range": date_range,
         "feature_completeness": quality["feature_coverage"],
         "source_fingerprint": source_fingerprint(matches, statistics, snapshots, config.statistics_provider),
@@ -553,3 +563,44 @@ def _team_names(matches: list[MatchRecord]) -> dict[str, str]:
         names[match.home_team_id] = match.home_team_name
         names[match.away_team_id] = match.away_team_name
     return names
+
+
+def _teams_without_prior_history(
+    priors: dict[str, list[int]],
+    team_names: dict[str, str],
+) -> list[dict[str, object]]:
+    """Teams whose first exported match has no earlier result inside the competition scope.
+
+    A newly promoted team is this case. The initial Elo rating is used and rolling
+    rates stay null. Nothing is filled in from another competition or a guessed table.
+    """
+    rows: list[dict[str, object]] = []
+    for team_id, counts in sorted(priors.items()):
+        openings = sum(1 for count in counts if count == 0)
+        if openings == 0:
+            continue
+        rows.append(
+            {
+                "team_id": team_id,
+                "team_name": team_names.get(team_id, team_id),
+                "exported_matches_with_no_prior_history": openings,
+            }
+        )
+    return rows
+
+
+def _identity_rows(matches: list[MatchRecord], kind: str) -> list[dict[str, str]]:
+    seen: dict[str, dict[str, str]] = {}
+    for match in matches:
+        if kind == "competition":
+            seen[match.competition_id] = {
+                "competition_id": match.competition_id,
+                "competition_name": match.competition_name,
+            }
+        else:
+            seen[match.season_id] = {
+                "season_id": match.season_id,
+                "season_name": match.season_name,
+                "competition_id": match.competition_id,
+            }
+    return [seen[key] for key in sorted(seen)]
