@@ -1,1 +1,1 @@
-"""Calibration and model evaluation will live here. A prediction is never treated as certain."""
+"""Chronological scoring, calibration diagnostics, and model comparison."""

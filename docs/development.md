@@ -46,6 +46,9 @@ pnpm --filter @football-analytics/database build
 | `pnpm data:footystats:backfill -- --execute` | Download seasons. Requires `FOOTYSTATS_API_KEY` |
 | `pnpm data:coverage:report` | Coverage and provider-quality status from PostgreSQL |
 | `pnpm ml:dataset:build:historical -- --competition "Premier League" --country England` | Multi-season dataset for the named competitions |
+| `pnpm ml:models:train` | Fit the statistical models in `config/model-training.json` |
+| `pnpm ml:models:evaluate` | Recompute metrics from saved predictions |
+| `pnpm ml:models:compare` | Print the saved validation ranking |
 
 Swagger is at [http://127.0.0.1:3001/api/docs](http://127.0.0.1:3001/api/docs).
 

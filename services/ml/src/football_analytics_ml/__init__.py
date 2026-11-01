@@ -1,6 +1,6 @@
 """Football analytics machine-learning package.
 
-Phase 2 builds point-in-time historical datasets. It does not train or serve predictions.
+Phase 3 fits chronological statistical probabilities on the point-in-time table.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
