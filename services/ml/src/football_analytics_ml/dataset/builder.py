@@ -3,6 +3,8 @@
 The database is not touched here. Callers pass already loaded records.
 """
 
+from __future__ import annotations
+
 import hashlib
 from bisect import bisect_left
 from collections import Counter, defaultdict
@@ -77,57 +79,14 @@ def build_training_dataset(
     statistic_rows = list(statistics or [])
     snapshot_rows = list(snapshots or [])
     exclusions, history_matches, history_only, label_matches = _partition(matches, resolved)
-    stat_index = _index_statistics(statistic_rows, resolved.statistics_provider)
-    timelines = _Timelines(_build_views(history_matches, stat_index))
-    engine = EloEngine(
-        initial_rating=resolved.elo_initial_rating,
-        k_factor=resolved.elo_k_factor,
-        home_advantage=resolved.elo_home_advantage,
-        offseason_regression=resolved.elo_offseason_regression,
+    rows, priors, timelines = feature_rows_for_targets(
+        history_matches,
+        label_matches,
+        statistic_rows,
+        snapshot_rows,
+        resolved,
+        require_labels=True,
     )
-    ratings = engine.ratings_as_of(
-        [_elo_match(match, resolved) for match in history_matches],
-        [_elo_target(match, resolved) for match in label_matches],
-    )
-    rows: list[dict[str, object]] = []
-    priors: dict[str, list[int]] = defaultdict(list)
-    for match in sorted(label_matches, key=lambda item: (item.kickoff_time, item.match_id)):
-        cutoff = prediction_cutoff(match.kickoff_time, resolved.cutoff_hours)
-        limit = history_kickoff_limit(cutoff, resolved.result_availability_delay_hours)
-        home_history = [view for view in timelines.before(match.home_team_id, limit) if view.match_id != match.match_id]
-        away_history = [view for view in timelines.before(match.away_team_id, limit) if view.match_id != match.match_id]
-        priors[match.home_team_id].append(len(home_history))
-        priors[match.away_team_id].append(len(away_history))
-        rating = ratings[match.match_id]
-        features = build_feature_columns(
-            home_history=home_history,
-            away_history=away_history,
-            kickoff_time=match.kickoff_time,
-            home_elo=rating.home_elo,
-            away_elo=rating.away_elo,
-            form_weighting=resolved.form_weighting,
-            home_published_ppg=published_numeric(snapshot_rows, match.home_team_id, cutoff, resolved.published_ppg_key),
-            away_published_ppg=published_numeric(snapshot_rows, match.away_team_id, cutoff, resolved.published_ppg_key),
-        )
-        if match.home_goals is None or match.away_goals is None:
-            raise RuntimeError(f"Labeled match {match.match_id} is missing a score")
-        rows.append(
-            {
-                "match_id": match.match_id,
-                "competition_id": match.competition_id,
-                "competition_name": match.competition_name,
-                "season_id": match.season_id,
-                "season_name": match.season_name,
-                "home_team_id": match.home_team_id,
-                "away_team_id": match.away_team_id,
-                "kickoff_time": match.kickoff_time,
-                "prediction_cutoff": cutoff,
-                **features,
-                "home_goals": match.home_goals,
-                "away_goals": match.away_goals,
-                "match_result": match_result_label(match.home_goals, match.away_goals),
-            }
-        )
 
     frame = _frame_from_rows(rows)
     checks = validate_training_frame(frame, cutoff_hours=resolved.cutoff_hours)
@@ -163,6 +122,130 @@ def build_training_dataset(
         quality=quality,
     )
     return TrainingDataset(frame, quality, metadata, checks, warnings)
+
+
+def feature_rows_for_targets(
+    history_matches: list[MatchRecord],
+    targets: list[MatchRecord],
+    statistics: list[TeamMatchStatistic],
+    snapshots: list[TeamSnapshotRecord],
+    config: DatasetConfig,
+    *,
+    require_labels: bool,
+    cutoff_overrides: dict[str, datetime] | None = None,
+) -> tuple[list[dict[str, object]], dict[str, list[int]], _Timelines]:
+    """Build registry feature rows from the same helpers used by historical training.
+
+    ``history_matches`` are completed matches that may update Elo and rolling
+    form. A target is excluded from its own history by match id. Missing
+    feature values stay null. This function does not fill them with zero and
+    does not invent a result for an unfinished target.
+    """
+    stat_index = _index_statistics(statistics, config.statistics_provider)
+    timelines = _Timelines(_build_views(history_matches, stat_index))
+    engine = EloEngine(
+        initial_rating=config.elo_initial_rating,
+        k_factor=config.elo_k_factor,
+        home_advantage=config.elo_home_advantage,
+        offseason_regression=config.elo_offseason_regression,
+    )
+    ratings = engine.ratings_as_of(
+        [_elo_match(match, config) for match in history_matches],
+        [_elo_target(match, config, cutoff_overrides) for match in targets],
+    )
+    rows: list[dict[str, object]] = []
+    priors: dict[str, list[int]] = defaultdict(list)
+    for match in sorted(targets, key=lambda item: (item.kickoff_time, item.match_id)):
+        cutoff = _cutoff_for(match, config, cutoff_overrides)
+        limit = history_kickoff_limit(cutoff, config.result_availability_delay_hours)
+        home_history = [view for view in timelines.before(match.home_team_id, limit) if view.match_id != match.match_id]
+        away_history = [view for view in timelines.before(match.away_team_id, limit) if view.match_id != match.match_id]
+        priors[match.home_team_id].append(len(home_history))
+        priors[match.away_team_id].append(len(away_history))
+        rating = ratings[match.match_id]
+        features = build_feature_columns(
+            home_history=home_history,
+            away_history=away_history,
+            kickoff_time=match.kickoff_time,
+            home_elo=rating.home_elo,
+            away_elo=rating.away_elo,
+            form_weighting=config.form_weighting,
+            home_published_ppg=published_numeric(snapshots, match.home_team_id, cutoff, config.published_ppg_key),
+            away_published_ppg=published_numeric(snapshots, match.away_team_id, cutoff, config.published_ppg_key),
+        )
+        home_goals, away_goals, result = _label(match, require_labels=require_labels)
+        rows.append(
+            {
+                "match_id": match.match_id,
+                "competition_id": match.competition_id,
+                "competition_name": match.competition_name,
+                "season_id": match.season_id,
+                "season_name": match.season_name,
+                "home_team_id": match.home_team_id,
+                "away_team_id": match.away_team_id,
+                "kickoff_time": match.kickoff_time,
+                "prediction_cutoff": cutoff,
+                **features,
+                "home_goals": home_goals,
+                "away_goals": away_goals,
+                "match_result": result,
+            }
+        )
+    return rows, priors, timelines
+
+
+def build_feature_frame_for_targets(
+    matches: list[MatchRecord],
+    statistics: list[TeamMatchStatistic] | None,
+    snapshots: list[TeamSnapshotRecord] | None,
+    config: DatasetConfig,
+    target_ids: set[str],
+    *,
+    cutoff_overrides: dict[str, datetime] | None = None,
+) -> pd.DataFrame:
+    """Feature rows for explicit targets, including matches that have no result."""
+    resolved = config.validated()
+    _exclusions, history_matches, _history_only, _labels = _partition(matches, resolved)
+    by_id = {match.match_id: match for match in matches}
+    targets: list[MatchRecord] = []
+    for match_id in sorted(target_ids):
+        match = by_id.get(match_id)
+        if match is None or match.competition_id not in resolved.competition_scope:
+            continue
+        if match.kickoff_precision != "INSTANT" or match.home_team_id == match.away_team_id:
+            continue
+        targets.append(match)
+    rows, _priors, _timelines = feature_rows_for_targets(
+        history_matches,
+        targets,
+        list(statistics or []),
+        list(snapshots or []),
+        resolved,
+        require_labels=False,
+        cutoff_overrides=cutoff_overrides,
+    )
+    return _frame_from_rows(rows)
+
+
+def _cutoff_for(
+    match: MatchRecord,
+    config: DatasetConfig,
+    cutoff_overrides: dict[str, datetime] | None,
+) -> datetime:
+    if cutoff_overrides is not None and match.match_id in cutoff_overrides:
+        cutoff = cutoff_overrides[match.match_id]
+        if cutoff.tzinfo is None:
+            raise ValueError(f"cutoff override for {match.match_id} must be timezone-aware")
+        return cutoff.astimezone(timezone.utc)
+    return prediction_cutoff(match.kickoff_time, config.cutoff_hours)
+
+
+def _label(match: MatchRecord, *, require_labels: bool) -> tuple[int | None, int | None, str | None]:
+    if match.home_goals is None or match.away_goals is None:
+        if require_labels:
+            raise RuntimeError(f"Labeled match {match.match_id} is missing a score")
+        return None, None, None
+    return match.home_goals, match.away_goals, match_result_label(match.home_goals, match.away_goals)
 
 
 def _partition(
@@ -269,11 +352,15 @@ def _elo_match(match: MatchRecord, config: DatasetConfig) -> EloMatch:
     )
 
 
-def _elo_target(match: MatchRecord, config: DatasetConfig) -> EloTarget:
+def _elo_target(
+    match: MatchRecord,
+    config: DatasetConfig,
+    cutoff_overrides: dict[str, datetime] | None = None,
+) -> EloTarget:
     return EloTarget(
         match_id=match.match_id,
         season_id=match.season_id,
-        cutoff=prediction_cutoff(match.kickoff_time, config.cutoff_hours),
+        cutoff=_cutoff_for(match, config, cutoff_overrides),
         home_team_id=match.home_team_id,
         away_team_id=match.away_team_id,
     )

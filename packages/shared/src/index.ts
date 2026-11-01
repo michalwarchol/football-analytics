@@ -154,3 +154,69 @@ export interface HealthResponse {
   timestamp: string;
   service: "football-analytics-api";
 }
+
+export type PredictionTiming = "ON_TIME" | "LATE";
+export type PredictionRecordStatus = "ACTIVE" | "SUPERSEDED" | "INVALIDATED";
+export type FreshnessStatus = "FRESH" | "STALE" | "MISSING" | "UNVERIFIED" | "BLOCKED";
+
+export interface UpcomingFixture {
+  id: string;
+  kickoffTime: string;
+  kickoffPrecision: "INSTANT" | "DATE_ONLY" | "CLOCK_WITHOUT_ZONE";
+  status: MatchStatus;
+  competition: { id: string; name: string; country: string };
+  season: { id: string; name: string };
+  homeTeam: { id: string; name: string };
+  awayTeam: { id: string; name: string };
+  predictions: PredictionSummary[];
+}
+
+export interface PredictionSummary {
+  id: string;
+  origin: "PROSPECTIVE";
+  modelName: string;
+  modelVersion: string;
+  policyName: string;
+  timing: PredictionTiming;
+  recordStatus: PredictionRecordStatus;
+  freshnessStatus: FreshnessStatus;
+  createdAt: string;
+  predictionCutoff: string;
+  scheduledKickoffTime: string;
+  homeWinProbability: number;
+  drawProbability: number;
+  awayWinProbability: number;
+  actualResult: { homeGoals: number; awayGoals: number } | null;
+  resultStatus: MatchStatus | null;
+  evaluationEligible: boolean | null;
+}
+
+export interface DeployedModelSummary {
+  id: string;
+  name: string;
+  version: string;
+  datasetVariant: string;
+  featureSchemaVersion: string;
+  artifactFingerprint: string;
+  frozenAt: string;
+  trainingPeriod: unknown;
+}
+
+export interface ProspectiveEvaluationSummary {
+  kind: "prospective";
+  policyName: string;
+  eligiblePredictions: number;
+  completedMatches: number;
+  pending: number;
+  excluded: number;
+  perModel: Array<{
+    modelName: string;
+    matches: number;
+    logLoss: number | null;
+    brierScore: number | null;
+    accuracy: number | null;
+  }>;
+  comparisonMatches: number;
+  superiorityEstablished: false;
+  statement: string;
+}

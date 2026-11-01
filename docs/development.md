@@ -53,6 +53,12 @@ pnpm --filter @football-analytics/database build
 | `pnpm audit:features` | Feature recalculation, leakage, and dataset rebuild in a temporary directory |
 | `pnpm audit:models` | Saved probabilities, evaluation integrity, and model reload |
 | `pnpm audit:all` | Full Phase 3.2 audit and Phase 4 readiness |
+| `pnpm data:current:plan` | Plan the 2026/2027 import from local discovery manifests. No provider call |
+| `pnpm data:current:sync -- --execute` | Import available current-season competitions. Requires `FOOTYSTATS_API_KEY` |
+| `pnpm ml:prospective:freeze` | Copy the frozen XGBoost C and Elo artifacts into a versioned deployment |
+| `pnpm ml:prospective:predict` | Dry-run pre-match probabilities. Add `--execute` to store them |
+| `pnpm ml:prospective:evaluate` | Attach results and write the prospective evaluation report |
+| `pnpm ml:prospective:report` | Write the monitoring report |
 
 Swagger is at [http://127.0.0.1:3001/api/docs](http://127.0.0.1:3001/api/docs).
 

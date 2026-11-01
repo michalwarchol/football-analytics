@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma, type PrismaClient } from "@football-analytics/database";
 import { normalizeIdentityText } from "./entity-resolution.js";
 import { stableStringify } from "./quality.js";
@@ -454,6 +455,20 @@ async function persistMatch(
   await insertOdds(tx, matchId, input.dataSourceId, input.match, observedAt, input.issues);
   await insertSnapshots(tx, input.dataSourceId, input.seasonId, input.teamIds, input.match, input.issues);
   await insertRaw(tx, input.dataSourceId, input.match);
+  const stored = await tx.match.findUniqueOrThrow({ where: { id: matchId } });
+  await insertMatchObservation(tx, {
+    matchId,
+    dataSourceId: input.dataSourceId,
+    eventTime: stored.kickoffTime,
+    publishedAt: parseOptionalDate(input.match.raw.sourceUpdatedAt),
+    fetchedAt: new Date(input.match.raw.fetchedAt),
+    status: stored.status,
+    homeGoals: stored.homeGoals,
+    awayGoals: stored.awayGoals,
+    scoreSemantics: stored.scoreSemantics,
+    kickoffPrecision: stored.kickoffPrecision,
+    rawChecksum: input.match.raw.checksum,
+  });
 
   if (outcome === "skipped" && statsChanged) {
     return "updated";
@@ -800,4 +815,70 @@ function stableJson(value: unknown): string {
 
 function isUniqueViolation(error: unknown): boolean {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+}
+
+async function insertMatchObservation(
+  tx: Tx,
+  input: {
+    matchId: string;
+    dataSourceId: string;
+    eventTime: Date;
+    publishedAt: Date | null;
+    fetchedAt: Date;
+    status: "SCHEDULED" | "LIVE" | "FINISHED" | "POSTPONED" | "CANCELLED" | "ABANDONED" | "UNKNOWN";
+    homeGoals: number | null;
+    awayGoals: number | null;
+    scoreSemantics: "REGULATION" | "AFTER_EXTRA_TIME" | "SHOOTOUT" | "UNKNOWN" | null;
+    kickoffPrecision: "INSTANT" | "DATE_ONLY" | "CLOCK_WITHOUT_ZONE";
+    rawChecksum: string;
+  },
+): Promise<void> {
+  const stateFingerprint = createHash("sha256")
+    .update(
+      stableStringify({
+        awayGoals: input.awayGoals,
+        eventTime: input.eventTime.toISOString(),
+        homeGoals: input.homeGoals,
+        kickoffPrecision: input.kickoffPrecision,
+        scoreSemantics: input.scoreSemantics,
+        status: input.status,
+      }),
+    )
+    .digest("hex");
+  const existing = await tx.matchObservation.findUnique({
+    where: {
+      matchId_dataSourceId_stateFingerprint: {
+        matchId: input.matchId,
+        dataSourceId: input.dataSourceId,
+        stateFingerprint,
+      },
+    },
+    select: { id: true },
+  });
+  if (existing) {
+    return;
+  }
+  try {
+    await tx.matchObservation.create({
+      data: {
+        matchId: input.matchId,
+        dataSourceId: input.dataSourceId,
+        eventTime: input.eventTime,
+        publishedAt: input.publishedAt,
+        fetchedAt: input.fetchedAt,
+        firstObservedAt: new Date(),
+        status: input.status,
+        homeGoals: input.homeGoals,
+        awayGoals: input.awayGoals,
+        scoreSemantics: input.scoreSemantics,
+        kickoffPrecision: input.kickoffPrecision,
+        stateFingerprint,
+        rawChecksum: input.rawChecksum,
+      },
+    });
+  } catch (error) {
+    if (!isUniqueViolation(error)) {
+      throw error;
+    }
+  }
 }

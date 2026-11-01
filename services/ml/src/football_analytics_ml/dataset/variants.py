@@ -17,7 +17,7 @@ import pandas as pd
 
 from football_analytics_ml.config import DatasetConfig
 from football_analytics_ml.data.schemas import MatchRecord, TeamMatchStatistic, TeamSnapshotRecord
-from football_analytics_ml.dataset.builder import build_training_dataset
+from football_analytics_ml.dataset.builder import build_feature_frame_for_targets, build_training_dataset
 from football_analytics_ml.features.cross_competition import (
     REGULATION_SEMANTICS,
     ContextFixture,
@@ -94,28 +94,8 @@ def build_dataset_variants(
         ),
         generated_at=generated_at or datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
-    stat_index = _stat_index(statistic_rows, resolved.statistics_provider)
-    by_team, elo_ratings = _fixtures_by_team(matches, resolved, stat_index)
-    context_rows = [
-        _context_row(match, by_team, elo_ratings, resolved) for _, match in league.frame.iterrows()
-    ]
-    context = pd.DataFrame(context_rows)
-    if list(context["match_id"]) != list(league.frame["match_id"].astype(str)):
-        raise RuntimeError("cross-competition rows are not aligned with league targets")
-    schedule = context[list(SCHEDULE_FEATURE_NAMES)]
-    performance_columns = list(PERFORMANCE_FEATURE_NAMES)
-    elo_columns = list(CROSS_ELO_FEATURE_NAMES) if resolved.include_cross_elo else []
-    if not resolved.include_cross_elo:
-        for name in CROSS_ELO_FEATURE_NAMES:
-            if name in context.columns:
-                context = context.drop(columns=[name])
-    league_only = league.frame.copy()
-    league_schedule = pd.concat([league_only.reset_index(drop=True), schedule.reset_index(drop=True)], axis=1)
-    full_columns = performance_columns + elo_columns
-    full_context = pd.concat(
-        [league_schedule.reset_index(drop=True), context[full_columns].reset_index(drop=True)],
-        axis=1,
-    )
+    context = context_feature_frame(league.frame, matches, statistic_rows, resolved)
+    league_only, league_schedule, full_context = assemble_variant_frames(league.frame, context, resolved)
     variants = DatasetVariants(
         league_only=league_only,
         league_schedule=league_schedule,
@@ -127,6 +107,101 @@ def build_dataset_variants(
     return variants
 
 
+def context_feature_frame(
+    league_frame: pd.DataFrame,
+    matches: list[MatchRecord],
+    statistics: list[TeamMatchStatistic],
+    config: CrossCompetitionConfig,
+) -> pd.DataFrame:
+    """Cross-competition columns aligned to ``league_frame`` row order."""
+    if league_frame.empty:
+        columns = ["match_id", *SCHEDULE_FEATURE_NAMES, *PERFORMANCE_FEATURE_NAMES]
+        if config.include_cross_elo:
+            columns.extend(CROSS_ELO_FEATURE_NAMES)
+        return pd.DataFrame(columns=columns)
+    overrides = {str(row["match_id"]): _as_utc(row["prediction_cutoff"]) for _, row in league_frame.iterrows()}
+    stat_index = _stat_index(statistics, config.statistics_provider)
+    by_team, elo_ratings = _fixtures_by_team(matches, config, stat_index, overrides)
+    rows = [_context_row(match, by_team, elo_ratings, config) for _, match in league_frame.iterrows()]
+    context = pd.DataFrame(rows)
+    if list(context["match_id"]) != list(league_frame["match_id"].astype(str)):
+        raise RuntimeError("cross-competition rows are not aligned with league targets")
+    return context
+
+
+def assemble_variant_frames(
+    league_frame: pd.DataFrame,
+    context: pd.DataFrame,
+    config: CrossCompetitionConfig,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """League-only, league-plus-schedule, and full-context frames. No values are filled with zero."""
+    working = context
+    elo_columns = list(CROSS_ELO_FEATURE_NAMES) if config.include_cross_elo else []
+    if not config.include_cross_elo:
+        drop = [name for name in CROSS_ELO_FEATURE_NAMES if name in working.columns]
+        if drop:
+            working = working.drop(columns=drop)
+    league_only = league_frame.copy()
+    schedule = working[list(SCHEDULE_FEATURE_NAMES)]
+    league_schedule = pd.concat([league_only.reset_index(drop=True), schedule.reset_index(drop=True)], axis=1)
+    full_columns = list(PERFORMANCE_FEATURE_NAMES) + elo_columns
+    full_context = pd.concat(
+        [league_schedule.reset_index(drop=True), working[full_columns].reset_index(drop=True)],
+        axis=1,
+    )
+    return league_only, league_schedule, full_context
+
+
+def build_inference_variants(
+    matches: list[MatchRecord],
+    statistics: list[TeamMatchStatistic] | None = None,
+    snapshots: list[TeamSnapshotRecord] | None = None,
+    config: CrossCompetitionConfig | None = None,
+    *,
+    target_ids: set[str],
+    cutoff_overrides: dict[str, datetime] | None = None,
+    generated_at: datetime | None = None,
+) -> DatasetVariants:
+    """Dataset A/B/C rows for explicit fixtures. Targets do not need a result."""
+    resolved = config or CrossCompetitionConfig(target_competition_ids=frozenset())
+    if not resolved.target_competition_ids:
+        raise ValueError("target_competition_ids is required")
+    statistic_rows = list(statistics or [])
+    league_frame = build_feature_frame_for_targets(
+        matches,
+        statistic_rows,
+        snapshots,
+        DatasetConfig(
+            cutoff_hours=resolved.cutoff_hours,
+            result_availability_delay_hours=resolved.result_availability_delay_hours,
+            statistics_provider=resolved.statistics_provider,
+            elo_initial_rating=resolved.elo_initial_rating,
+            elo_k_factor=resolved.elo_k_factor,
+            elo_home_advantage=resolved.elo_home_advantage,
+            competition_scope=resolved.target_competition_ids,
+        ),
+        target_ids,
+        cutoff_overrides=cutoff_overrides,
+    )
+    context = context_feature_frame(league_frame, matches, statistic_rows, resolved)
+    league_only, league_schedule, full_context = assemble_variant_frames(league_frame, context, resolved)
+    return DatasetVariants(
+        league_only=league_only,
+        league_schedule=league_schedule,
+        full_context=full_context,
+        metadata={
+            "inference": True,
+            "feature_set": CROSS_COMPETITION_FEATURE_SET,
+            "league_feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "target_ids": sorted(target_ids),
+            "rows": int(len(full_context)),
+            "generated_at": (generated_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
+            "labels_required": False,
+            "missing_values_filled_with_zero": False,
+        },
+    )
+
+
 def _context_row(
     match: pd.Series,
     by_team: dict[str, list[ContextFixture]],
@@ -134,7 +209,12 @@ def _context_row(
     config: CrossCompetitionConfig,
 ) -> dict[str, object]:
     kickoff = pd.Timestamp(match["kickoff_time"]).to_pydatetime()
-    cutoff = prediction_cutoff(kickoff, config.cutoff_hours)
+    if kickoff.tzinfo is None:
+        kickoff = kickoff.replace(tzinfo=timezone.utc)
+    if "prediction_cutoff" in match.index and pd.notna(match["prediction_cutoff"]):
+        cutoff = _as_utc(match["prediction_cutoff"])
+    else:
+        cutoff = prediction_cutoff(kickoff, config.cutoff_hours)
     limit = cutoff
     home = _before(by_team.get(str(match["home_team_id"]), []), limit, str(match["match_id"]))
     away = _before(by_team.get(str(match["away_team_id"]), []), limit, str(match["match_id"]))
@@ -167,10 +247,20 @@ def _context_row(
     return row
 
 
+def _as_utc(value: object) -> datetime:
+    stamp = pd.Timestamp(value)
+    if stamp.tzinfo is None:
+        stamp = stamp.tz_localize("UTC")
+    else:
+        stamp = stamp.tz_convert("UTC")
+    return stamp.to_pydatetime()
+
+
 def _fixtures_by_team(
     matches: list[MatchRecord],
     config: CrossCompetitionConfig,
     stat_index: dict[tuple[str, str], TeamMatchStatistic],
+    cutoff_overrides: dict[str, datetime] | None = None,
 ) -> tuple[dict[str, list[ContextFixture]], dict[str, dict[str, float]]]:
     grouped: dict[str, list[ContextFixture]] = defaultdict(list)
     delay = timedelta(hours=config.result_availability_delay_hours)
@@ -201,10 +291,14 @@ def _fixtures_by_team(
             )
     for fixtures in grouped.values():
         fixtures.sort(key=lambda item: (item.kickoff_time, item.match_id))
-    return grouped, _cross_elo_ratings(matches, config)
+    return grouped, _cross_elo_ratings(matches, config, cutoff_overrides)
 
 
-def _cross_elo_ratings(matches: list[MatchRecord], config: CrossCompetitionConfig) -> dict[str, dict[str, float]]:
+def _cross_elo_ratings(
+    matches: list[MatchRecord],
+    config: CrossCompetitionConfig,
+    cutoff_overrides: dict[str, datetime] | None = None,
+) -> dict[str, dict[str, float]]:
     """Experimental ratings. League Elo inside variant A is a separate engine."""
     if not config.include_cross_elo:
         return {}
@@ -217,7 +311,11 @@ def _cross_elo_ratings(matches: list[MatchRecord], config: CrossCompetitionConfi
                 EloTarget(
                     match_id=match.match_id,
                     season_id=match.season_id,
-                    cutoff=prediction_cutoff(match.kickoff_time, config.cutoff_hours),
+                    cutoff=(
+                        cutoff_overrides[match.match_id]
+                        if cutoff_overrides is not None and match.match_id in cutoff_overrides
+                        else prediction_cutoff(match.kickoff_time, config.cutoff_hours)
+                    ),
                     home_team_id=match.home_team_id,
                     away_team_id=match.away_team_id,
                 )

@@ -83,6 +83,7 @@ export async function buildImportPlan(
     dataSourceId?: string | null;
     competitionNames?: string[];
     seasonNames?: string[];
+    refreshCompleted?: boolean;
   },
 ): Promise<ImportPlan> {
   assertManifestUsable(input.manifest);
@@ -112,7 +113,7 @@ export async function buildImportPlan(
         categories,
         configFingerprint: fingerprint,
       });
-      const skip = checkpointStatus === "COMPLETED";
+      const skip = checkpointStatus === "COMPLETED" && input.refreshCompleted !== true;
       seasons.push({
         competitionName: competition.name,
         competitionCountry: competition.country,
@@ -162,6 +163,7 @@ export async function runHistoricalBackfill(
     source: SeasonPageSource;
     competitionNames?: string[];
     seasonNames?: string[];
+    refreshCompleted?: boolean;
     signal?: AbortSignal;
     beforeSeason?: (target: ImportTarget) => Promise<void> | void;
     logger?: IngestionLogger;
@@ -176,6 +178,7 @@ export async function runHistoricalBackfill(
       dataSourceId: existingSource?.id ?? null,
       competitionNames: input.competitionNames,
       seasonNames: input.seasonNames,
+      refreshCompleted: input.refreshCompleted,
     });
     logger.info("FootyStats historical backfill dry run", {
       seasons: plan.seasons.length,
@@ -194,6 +197,7 @@ export async function runHistoricalBackfill(
     dataSourceId: source.id,
     competitionNames: input.competitionNames,
     seasonNames: input.seasonNames,
+    refreshCompleted: input.refreshCompleted,
   });
   plan.dryRun = false;
   if (plan.blocked) {
