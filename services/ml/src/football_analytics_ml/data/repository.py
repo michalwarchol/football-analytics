@@ -1,8 +1,9 @@
 """Read-only PostgreSQL access.
 
 Prisma owns migrations. This module only runs SELECT statements. The connection
-is opened with ``default_transaction_read_only = on``, so an accidental write
-is rejected by the database.
+is opened with session characteristics ``READ ONLY``. The setting is committed
+on connect, because a pool rollback would undo a ``SET`` made inside the
+connection's first transaction. An accidental write is rejected by the database.
 """
 
 import json
@@ -64,8 +65,11 @@ def create_read_only_engine(database_url: str) -> Engine:
     def _configure(dbapi_connection: object, connection_record: object) -> None:
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("SET TIME ZONE 'UTC'")
-        cursor.execute("SET default_transaction_read_only = on")
+        # Commit the session default. A later pool rollback would otherwise
+        # undo a SET that was issued inside the connection's first transaction.
+        cursor.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
         cursor.close()
+        dbapi_connection.commit()  # type: ignore[attr-defined]
 
     return engine
 

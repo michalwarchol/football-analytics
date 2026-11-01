@@ -49,6 +49,10 @@ pnpm --filter @football-analytics/database build
 | `pnpm ml:models:train` | Fit the statistical models in `config/model-training.json` |
 | `pnpm ml:models:evaluate` | Recompute metrics from saved predictions |
 | `pnpm ml:models:compare` | Print the saved validation ranking |
+| `pnpm audit:data` | Read-only database, coverage, and dataset-alignment audit |
+| `pnpm audit:features` | Feature recalculation, leakage, and dataset rebuild in a temporary directory |
+| `pnpm audit:models` | Saved probabilities, evaluation integrity, and model reload |
+| `pnpm audit:all` | Full Phase 3.2 audit and Phase 4 readiness |
 
 Swagger is at [http://127.0.0.1:3001/api/docs](http://127.0.0.1:3001/api/docs).
 
