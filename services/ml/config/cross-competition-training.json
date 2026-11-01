@@ -1,0 +1,29 @@
+{
+  "config_version": "1.0.0",
+  "feature_set": "cross_competition_v1",
+  "dataset_dir": "services/ml/data/processed/cross-competition",
+  "artifact_dir": "services/ml/artifacts/cross-competition",
+  "preserve_phase3_artifact_dir": "services/ml/artifacts",
+  "phase3_test_period_status": "exposed_by_prior_evaluation",
+  "do_not_tune_on_seasons": ["2024/2025", "2025/2026"],
+  "cutoff_hours": 24,
+  "result_availability_delay_hours": 3,
+  "availability_delay_sensitivity_hours": 24,
+  "walk_forward": {
+    "min_train_seasons": 4,
+    "regularization_c": 1.0,
+    "random_seed": 42,
+    "hyperparameters_searched": false
+  },
+  "context_poisson_features": [
+    "rest_days_difference_all_comp",
+    "home_matches_last_7_all_comp",
+    "away_matches_last_7_all_comp"
+  ],
+  "context_logistic_features": [
+    "elo_difference",
+    "rest_days_difference_all_comp",
+    "matches_last_7_difference_all_comp",
+    "matches_last_14_difference_all_comp"
+  ]
+}

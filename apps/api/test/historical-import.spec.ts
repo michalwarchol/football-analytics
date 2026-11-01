@@ -112,6 +112,7 @@ async function truncate(): Promise<void> {
       "RawProviderRecord",
       "ProviderEntityMapping",
       "DataIngestionRun",
+      "TeamMappingReview",
       "Match",
       "Player",
       "Team",

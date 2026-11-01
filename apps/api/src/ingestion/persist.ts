@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@football-analytics/database";
+import { normalizeIdentityText } from "./entity-resolution.js";
 import { stableStringify } from "./quality.js";
 import type { IngestionResult, NormalizedDataset, NormalizedMatch, ValidationIssue } from "./types.js";
 
@@ -143,6 +144,15 @@ async function upsertCompetition(
 ): Promise<string> {
   const mapped = await findMappedId(prisma, dataSourceId, "COMPETITION", dataset.competition.externalId, "competitionId");
   if (mapped) {
+    if (dataset.competition.category) {
+      const current = await prisma.competition.findUnique({ where: { id: mapped } });
+      if (current && current.category === null) {
+        await prisma.competition.update({
+          where: { id: mapped },
+          data: { category: dataset.competition.category },
+        });
+      }
+    }
     return mapped;
   }
   const existing = await prisma.competition.findUnique({
@@ -161,8 +171,15 @@ async function upsertCompetition(
         name: dataset.competition.name,
         country: dataset.competition.country,
         type: dataset.competition.type,
+        ...(dataset.competition.category ? { category: dataset.competition.category } : {}),
       },
     }));
+  if (existing && dataset.competition.category && existing.category === null) {
+    await prisma.competition.update({
+      where: { id: existing.id },
+      data: { category: dataset.competition.category },
+    });
+  }
   await prisma.providerEntityMapping.create({
     data: {
       dataSourceId,
@@ -234,10 +251,22 @@ async function upsertTeam(
 ): Promise<string> {
   const mapped = await findMappedId(prisma, dataSourceId, "TEAM", team.externalId, "teamId");
   if (mapped) {
+    const current = await prisma.team.findUniqueOrThrow({ where: { id: mapped } });
+    const sameName = normalizeIdentityText(current.name) === normalizeIdentityText(team.name);
+    if (!sameName) {
+      await recordTeamMappingReview(prisma, {
+        dataSourceId,
+        externalId: team.externalId,
+        observedName: team.name,
+        candidateTeamId: mapped,
+        status: "CONFLICT",
+        reason: `Provider id ${team.externalId} is already mapped to "${current.name}". The incoming name "${team.name}" was not applied and the clubs were not merged.`,
+      });
+    }
     await prisma.team.update({
       where: { id: mapped },
       data: {
-        name: team.name,
+        ...(sameName ? { name: team.name } : {}),
         ...(team.shortName ? { shortName: team.shortName } : {}),
         ...(team.country ? { country: team.country } : {}),
         ...(team.foundedYear != null ? { foundedYear: team.foundedYear } : {}),
@@ -245,6 +274,10 @@ async function upsertTeam(
     });
     return mapped;
   }
+  const sameNameTeams = await prisma.team.findMany({
+    where: { name: { equals: team.name.trim(), mode: "insensitive" } },
+    select: { id: true, name: true },
+  });
   const created = await prisma.team.create({
     data: {
       name: team.name,
@@ -253,6 +286,19 @@ async function upsertTeam(
       foundedYear: team.foundedYear,
     },
   });
+  if (sameNameTeams.length > 0) {
+    await recordTeamMappingReview(prisma, {
+      dataSourceId,
+      externalId: team.externalId,
+      observedName: team.name,
+      candidateTeamId: sameNameTeams.length === 1 ? sameNameTeams[0]!.id : null,
+      status: "PENDING",
+      reason:
+        sameNameTeams.length === 1
+          ? `Provider id ${team.externalId} has the same normalized name as team ${sameNameTeams[0]!.id}. It was not linked automatically.`
+          : `Provider id ${team.externalId} matches ${sameNameTeams.length} existing team names. None was linked automatically.`,
+    });
+  }
   await prisma.providerEntityMapping.create({
     data: {
       dataSourceId,
@@ -286,15 +332,17 @@ async function persistMatch(
   const kickoffTime = new Date(input.match.kickoffTime);
   let matchId = await findMappedId(tx, input.dataSourceId, "MATCH", input.match.externalId, "matchId");
   let outcome: "inserted" | "updated" | "skipped" = "skipped";
-  const fixtureKey = {
+  const fixtureIdentity = {
     seasonId: input.seasonId,
     homeTeamId,
     awayTeamId,
+    fixtureKey: input.match.fixtureKey ?? "",
   };
+  const scoreFields = matchScoreFields(input.match);
 
   if (!matchId) {
     const sameFixture = await tx.match.findUnique({
-      where: { seasonId_homeTeamId_awayTeamId: fixtureKey },
+      where: { seasonId_homeTeamId_awayTeamId_fixtureKey: fixtureIdentity },
     });
     if (sameFixture) {
       matchId = sameFixture.id;
@@ -314,7 +362,7 @@ async function persistMatch(
     try {
       const created = await tx.match.create({
         data: {
-          ...fixtureKey,
+          ...fixtureIdentity,
           kickoffTime,
           kickoffPrecision: input.match.kickoffPrecision,
           status: input.match.status,
@@ -322,6 +370,7 @@ async function persistMatch(
           awayGoals: input.match.awayGoals,
           venue: input.match.venue,
           round: input.match.round,
+          ...scoreFields,
         },
       });
       matchId = created.id;
@@ -339,7 +388,7 @@ async function persistMatch(
         throw error;
       }
       const existing = await tx.match.findUnique({
-        where: { seasonId_homeTeamId_awayTeamId: fixtureKey },
+        where: { seasonId_homeTeamId_awayTeamId_fixtureKey: fixtureIdentity },
       });
       if (!existing) {
         throw error;
@@ -370,7 +419,12 @@ async function persistMatch(
       current.kickoffTime.toISOString() !== nextKickoff.toISOString() ||
       current.homeTeamId !== homeTeamId ||
       current.awayTeamId !== awayTeamId ||
-      current.seasonId !== input.seasonId;
+      current.seasonId !== input.seasonId ||
+      current.scoreSemantics !== (scoreFields.scoreSemantics ?? null) ||
+      current.reportedHomeGoals !== (scoreFields.reportedHomeGoals ?? null) ||
+      current.reportedAwayGoals !== (scoreFields.reportedAwayGoals ?? null) ||
+      current.neutralVenue !== (scoreFields.neutralVenue ?? null) ||
+      current.noHomeAway !== (scoreFields.noHomeAway ?? null);
     if (changed) {
       await tx.match.update({
         where: { id: matchId },
@@ -385,6 +439,7 @@ async function persistMatch(
           homeTeamId,
           awayTeamId,
           seasonId: input.seasonId,
+          ...scoreFields,
         },
       });
       outcome = "updated";
@@ -632,6 +687,63 @@ async function insertRaw(tx: Tx, dataSourceId: string, match: NormalizedMatch): 
       fetchedAt: new Date(match.raw.fetchedAt),
       sourceUpdatedAt: match.raw.sourceUpdatedAt ? new Date(match.raw.sourceUpdatedAt) : null,
       checksum: match.raw.checksum,
+    },
+  });
+}
+
+function matchScoreFields(match: NormalizedMatch) {
+  return {
+    scoreSemantics: match.scoreSemantics ?? null,
+    reportedHomeGoals: match.reportedHomeGoals ?? null,
+    reportedAwayGoals: match.reportedAwayGoals ?? null,
+    extraTimeMinutes: match.extraTimeMinutes ?? null,
+    homeGoalsAfterExtraTime: match.homeGoalsAfterExtraTime ?? null,
+    awayGoalsAfterExtraTime: match.awayGoalsAfterExtraTime ?? null,
+    penaltyHomeGoals: match.penaltyHomeGoals ?? null,
+    penaltyAwayGoals: match.penaltyAwayGoals ?? null,
+    neutralVenue: match.neutralVenue ?? null,
+    noHomeAway: match.noHomeAway ?? null,
+    stage: match.stage ?? null,
+    leg: match.leg ?? null,
+  };
+}
+
+async function recordTeamMappingReview(
+  prisma: PrismaClient,
+  input: {
+    dataSourceId: string;
+    externalId: string;
+    observedName: string;
+    candidateTeamId: string | null;
+    status: "PENDING" | "CONFLICT";
+    reason: string;
+  },
+): Promise<void> {
+  const existing = await prisma.teamMappingReview.findUnique({
+    where: {
+      dataSourceId_externalId_observedName: {
+        dataSourceId: input.dataSourceId,
+        externalId: input.externalId,
+        observedName: input.observedName,
+      },
+    },
+  });
+  if (existing && (existing.status === "RESOLVED" || existing.status === "IGNORED")) {
+    return;
+  }
+  await prisma.teamMappingReview.upsert({
+    where: {
+      dataSourceId_externalId_observedName: {
+        dataSourceId: input.dataSourceId,
+        externalId: input.externalId,
+        observedName: input.observedName,
+      },
+    },
+    create: input,
+    update: {
+      candidateTeamId: input.candidateTeamId,
+      status: input.status,
+      reason: input.reason,
     },
   });
 }

@@ -1,4 +1,5 @@
-import type { CompetitionType } from "@football-analytics/shared";
+import type { CompetitionCategory, CompetitionType } from "@football-analytics/shared";
+import type { ScoreSemantics } from "./footystats/score-semantics.js";
 
 export interface ValidationIssue {
   code:
@@ -22,6 +23,7 @@ export interface CompetitionRef {
   name: string;
   country: string;
   type: CompetitionType;
+  category?: CompetitionCategory | null;
 }
 
 export interface SeasonRef {
@@ -111,6 +113,19 @@ export interface NormalizedMatch {
   awayGoals: number | null;
   venue: string | null;
   round: string | null;
+  fixtureKey?: string;
+  scoreSemantics?: ScoreSemantics | null;
+  reportedHomeGoals?: number | null;
+  reportedAwayGoals?: number | null;
+  extraTimeMinutes?: number | null;
+  homeGoalsAfterExtraTime?: number | null;
+  awayGoalsAfterExtraTime?: number | null;
+  penaltyHomeGoals?: number | null;
+  penaltyAwayGoals?: number | null;
+  neutralVenue?: boolean | null;
+  noHomeAway?: boolean | null;
+  stage?: string | null;
+  leg?: number | null;
   statistics: NormalizedStatistic[];
   odds: NormalizedOdds[];
   snapshots: NormalizedSnapshot[];

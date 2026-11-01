@@ -14,6 +14,7 @@ class CompetitionRecord:
     name: str
     country: str
     competition_type: str
+    category: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,11 @@ class MatchRecord:
     status: str
     home_goals: int | None
     away_goals: int | None
+    competition_category: str | None = None
+    score_semantics: str | None = None
+    neutral_venue: bool | None = None
+    no_home_away: bool | None = None
+    extra_time_minutes: int | None = None
 
 
 @dataclass(frozen=True)

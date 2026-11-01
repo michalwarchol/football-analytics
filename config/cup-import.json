@@ -1,0 +1,27 @@
+{
+  "provider": "footystats",
+  "catalogFile": "config/competition-catalog.json",
+  "startSeason": "2016/2017",
+  "endSeason": "2026/2027",
+  "includeMatchStatistics": true,
+  "includeTeamStatistics": false,
+  "includePlayerStatistics": false,
+  "includeOdds": false,
+  "dryRun": true,
+  "selectedCompetitions": [
+    "UEFA Champions League",
+    "UEFA Europa League",
+    "UEFA Conference League",
+    "FA Cup",
+    "EFL Cup",
+    "Copa del Rey",
+    "DFB-Pokal",
+    "Coppa Italia",
+    "Coupe de France"
+  ],
+  "batchSize": 1000,
+  "maxConcurrency": 1,
+  "minIntervalMs": 350,
+  "timeoutMs": 20000,
+  "maxRetries": 3
+}

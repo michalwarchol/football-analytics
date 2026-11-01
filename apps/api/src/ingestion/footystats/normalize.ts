@@ -1,3 +1,4 @@
+import { usesCupScoreRules } from "../competitions/classification.js";
 import {
   blankToNull,
   checksumPayload,
@@ -7,6 +8,7 @@ import {
   readDecimalStat,
   readGoals,
 } from "../quality.js";
+import { interpretMatchScore } from "./score-semantics.js";
 import type {
   CompetitionRef,
   NormalizedDataset,
@@ -185,6 +187,11 @@ function normalizeMatch(
     issues.push(issue("invalid_result", "Goal counts must be missing or non-negative integers", externalId));
     return null;
   }
+  const score = interpretMatchScore(
+    record,
+    usesCupScoreRules(context.competition.category) ? "cup" : "league",
+    externalId,
+  );
 
   const statusKey = blankToNull(record.status)?.toLowerCase().replaceAll(/[\s_-]/g, "") ?? "";
   const status = MATCH_STATUSES[statusKey as keyof typeof MATCH_STATUSES] ?? "UNKNOWN";
@@ -210,10 +217,23 @@ function normalizeMatch(
       kickoffTime: kickoff.toISOString(),
       kickoffPrecision: "INSTANT",
       status,
-      homeGoals,
-      awayGoals,
+      homeGoals: score.homeGoals,
+      awayGoals: score.awayGoals,
       venue: blankToNull(record.stadium_name),
       round: roundNumber && roundNumber > 0 ? String(roundNumber) : null,
+      fixtureKey: score.fixtureKey,
+      scoreSemantics: score.scoreSemantics,
+      reportedHomeGoals: score.reportedHomeGoals,
+      reportedAwayGoals: score.reportedAwayGoals,
+      extraTimeMinutes: score.extraTimeMinutes,
+      homeGoalsAfterExtraTime: score.homeGoalsAfterExtraTime,
+      awayGoalsAfterExtraTime: score.awayGoalsAfterExtraTime,
+      penaltyHomeGoals: score.penaltyHomeGoals,
+      penaltyAwayGoals: score.penaltyAwayGoals,
+      neutralVenue: score.neutralVenue,
+      noHomeAway: score.noHomeAway,
+      stage: score.stage,
+      leg: score.leg,
       statistics: [homeStats, awayStats].filter((stats): stats is NormalizedStatistic => stats !== null),
       odds: includeOdds ? readMatchOdds(record, issues, externalId) : [],
       snapshots: includeSnapshots

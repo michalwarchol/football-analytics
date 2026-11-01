@@ -57,6 +57,10 @@ class DixonColesModel(PoissonModel):
         )
         self._rho = 0.0
 
+    @property
+    def rho(self) -> float:
+        return float(self._rho)
+
     def fit(self, frame: pd.DataFrame) -> None:
         from football_analytics_ml.models.base import InsufficientDataError, require_columns, require_results
 

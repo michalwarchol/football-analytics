@@ -1,0 +1,25 @@
+{
+  "feature_set": "cross_competition_v1",
+  "league_feature_schema_version": "1.0.0",
+  "league_dataset_version": "1.1.0",
+  "prediction_cutoff_hours": 24,
+  "result_availability_delay_hours": 3,
+  "availability_delay_sensitivity_hours": 24,
+  "statistics_provider": "footystats",
+  "prediction_target_categories": ["DOMESTIC_LEAGUE"],
+  "context_categories": ["DOMESTIC_LEAGUE", "DOMESTIC_CUP", "DOMESTIC_LEAGUE_CUP", "EUROPEAN_CUP"],
+  "excluded_from_context_unless_configured": ["EUROPEAN_QUALIFICATION", "DOMESTIC_SUPER_CUP"],
+  "include_cross_elo": true,
+  "cross_elo": {
+    "initial_rating": 1500,
+    "k_factor": 20,
+    "home_advantage": 100,
+    "neutral_home_advantage": 0,
+    "status": "experimental"
+  },
+  "variants": {
+    "A": "league_only",
+    "B": "league_plus_schedule",
+    "C": "full_context"
+  }
+}
