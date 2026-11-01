@@ -26,6 +26,7 @@
     "data:ingest:statsbomb:sample": "pnpm --filter @football-analytics/api ingest:statsbomb:sample",
     "data:ingest:statsbomb": "pnpm --filter @football-analytics/api ingest:statsbomb",
     "data:resolve:team": "pnpm --filter @football-analytics/api resolve:team",
+    "ml:dataset:build": "uv run --directory services/ml python -m football_analytics_ml.cli.build_dataset",
     "format": "prettier --write ."
   },
   "devDependencies": {

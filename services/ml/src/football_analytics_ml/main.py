@@ -1,7 +1,7 @@
 """HTTP entrypoint for the analytics service.
 
-Predictive models are intentionally absent. This process only exposes health
-and will later host dataset and evaluation code.
+Predictive models are intentionally absent. Dataset generation runs through
+``python -m football_analytics_ml.cli.build_dataset``.
 """
 
 from fastapi import FastAPI

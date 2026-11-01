@@ -85,8 +85,10 @@ Decimal odds must be greater than 1. A FootyStats `0` is an empty sentinel and i
 
 ## Training datasets
 
-A later dataset builder should emit one row per match and keep the target columns (`home_goals`, `away_goals`, and post-match statistics) out of the feature matrix. `validate_match_frame` rejects duplicate match ids, a match with the same home and away team, and negative scores. It does not impute missing goals.
+`services/ml` builds one row per eligible match. `home_goals`, `away_goals`, and `match_result` are targets, not features. `validate_match_frame` still rejects duplicate match ids, a match with the same home and away team, and negative scores. It does not impute missing goals.
 
-Join provider statistics by `dataSourceId` and name the column with the provider, for example `footystats_xg` and `statsbomb_xg`. Do not average them into one xG unless the training spec says so and records the definition.
+The builder uses one configured statistics provider. It does not average FootyStats xG with another provider's xG. Published team snapshots enter only through `team_snapshot_usable_before_cutoff`. Odds enter only through `odds_usable_before_cutoff`; the current builder does not emit odds columns because the demonstration prices have `timingKnown = false`.
 
-The stored FootyStats demonstration odds and pre-match points-per-game snapshots are historical records with unverified timing. They are inputs for auditing the import. They are not yet inputs for a backtest.
+Finished scores and match statistics from earlier matches are treated as available at kickoff plus a configured delay. That delay is a modeling assumption written into the dataset metadata. It is not a publication time. Details and the generate command are in [feature engineering](feature-engineering.md) and [historical datasets](historical-datasets.md).
+
+The stored FootyStats demonstration odds and pre-match points-per-game snapshots remain historical records with unverified timing. They are inputs for auditing the import. The points-per-game feature columns stay null until a snapshot is `PUBLISHED` with `publishedAt` and `asOf` before the cutoff.
