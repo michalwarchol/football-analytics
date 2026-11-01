@@ -42,6 +42,10 @@
     "ml:models:train": "uv run --directory services/ml python -m football_analytics_ml.cli.train_models",
     "ml:models:evaluate": "uv run --directory services/ml python -m football_analytics_ml.cli.evaluate_models",
     "ml:models:compare": "uv run --directory services/ml python -m football_analytics_ml.cli.compare_models",
+    "audit:data": "uv run --directory services/ml python -m football_analytics_ml.audit --scope data",
+    "audit:features": "uv run --directory services/ml python -m football_analytics_ml.audit --scope features",
+    "audit:models": "uv run --directory services/ml python -m football_analytics_ml.audit --scope models",
+    "audit:all": "uv run --directory services/ml python -m football_analytics_ml.audit --scope all",
     "format": "prettier --write ."
   },
   "devDependencies": {

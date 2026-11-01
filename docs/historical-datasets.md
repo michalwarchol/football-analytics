@@ -23,7 +23,7 @@ Relative `--output` paths are resolved from the repository root. Omitting `--out
 
 The command:
 
-1. Opens PostgreSQL with `default_transaction_read_only = on`.
+1. Opens PostgreSQL with session characteristics `READ ONLY`. The setting is committed on connect so a later pool rollback does not restore a writable session.
 2. Loads every season of the named competition. `--season` chooses which season is labeled. Other seasons of that competition would be history only. Other competitions are not loaded.
 3. Builds features, runs the temporal checks, and refuses to write Parquet if those checks fail.
 4. Writes three files and prints a short summary.
