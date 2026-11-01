@@ -1,0 +1,236 @@
+{
+  "version": "1.0.0",
+  "entries": [
+    {
+      "internalName": "Premier League",
+      "category": "DOMESTIC_LEAGUE",
+      "providerType": "LEAGUE",
+      "predictionTarget": true,
+      "historicalContext": true,
+      "nameAliases": ["Premier League"],
+      "country": "England",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "La Liga",
+      "category": "DOMESTIC_LEAGUE",
+      "providerType": "LEAGUE",
+      "predictionTarget": true,
+      "historicalContext": true,
+      "nameAliases": ["La Liga"],
+      "country": "Spain",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Serie A",
+      "category": "DOMESTIC_LEAGUE",
+      "providerType": "LEAGUE",
+      "predictionTarget": true,
+      "historicalContext": true,
+      "nameAliases": ["Serie A"],
+      "country": "Italy",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Bundesliga",
+      "category": "DOMESTIC_LEAGUE",
+      "providerType": "LEAGUE",
+      "predictionTarget": true,
+      "historicalContext": true,
+      "nameAliases": ["Bundesliga"],
+      "country": "Germany",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Ligue 1",
+      "category": "DOMESTIC_LEAGUE",
+      "providerType": "LEAGUE",
+      "predictionTarget": true,
+      "historicalContext": true,
+      "nameAliases": ["Ligue 1"],
+      "country": "France",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "UEFA Champions League",
+      "category": "EUROPEAN_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["UEFA Champions League", "Champions League"],
+      "country": null,
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "UEFA Europa League",
+      "category": "EUROPEAN_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["UEFA Europa League", "Europa League"],
+      "country": null,
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "UEFA Conference League",
+      "category": "EUROPEAN_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["UEFA Europa Conference League", "Europa Conference League", "UEFA Conference League", "Conference League"],
+      "country": null,
+      "existsFromSeason": "2021/2022",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "FA Cup",
+      "category": "DOMESTIC_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["FA Cup"],
+      "country": "England",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "EFL Cup",
+      "category": "DOMESTIC_LEAGUE_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["EFL Cup", "League Cup", "Carabao Cup"],
+      "country": "England",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "Copa del Rey",
+      "category": "DOMESTIC_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["Copa del Rey"],
+      "country": "Spain",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "DFB-Pokal",
+      "category": "DOMESTIC_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["DFB-Pokal", "DFB Pokal"],
+      "country": "Germany",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "Coppa Italia",
+      "category": "DOMESTIC_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["Coppa Italia"],
+      "country": "Italy",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "Coupe de France",
+      "category": "DOMESTIC_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": true,
+      "nameAliases": ["Coupe de France"],
+      "country": "France",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": true
+    },
+    {
+      "internalName": "UEFA Champions League Qualification",
+      "category": "EUROPEAN_QUALIFICATION",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["UEFA Champions League Qualification", "Champions League Qualification"],
+      "country": null,
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "UEFA Europa League Qualification",
+      "category": "EUROPEAN_QUALIFICATION",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["UEFA Europa League Qualification", "Europa League Qualification"],
+      "country": null,
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "FA Community Shield",
+      "category": "DOMESTIC_SUPER_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["FA Community Shield", "Community Shield"],
+      "country": "England",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Supercopa de España",
+      "category": "DOMESTIC_SUPER_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["Supercopa de España", "Supercopa de Espana"],
+      "country": "Spain",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "DFL-Supercup",
+      "category": "DOMESTIC_SUPER_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["DFL-Supercup", "DFL Supercup"],
+      "country": "Germany",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Supercoppa Italiana",
+      "category": "DOMESTIC_SUPER_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["Supercoppa Italiana"],
+      "country": "Italy",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    },
+    {
+      "internalName": "Trophée des Champions",
+      "category": "DOMESTIC_SUPER_CUP",
+      "providerType": "CUP",
+      "predictionTarget": false,
+      "historicalContext": false,
+      "nameAliases": ["Trophée des Champions", "Trophee des Champions"],
+      "country": "France",
+      "existsFromSeason": "2016/2017",
+      "selectedForCupImport": false
+    }
+  ]
+}

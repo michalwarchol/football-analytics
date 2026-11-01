@@ -9,6 +9,15 @@ export type MatchStatus =
 
 export type CompetitionType = "LEAGUE" | "CUP" | "INTERNATIONAL" | "OTHER";
 
+export type CompetitionCategory =
+  | "DOMESTIC_LEAGUE"
+  | "DOMESTIC_CUP"
+  | "DOMESTIC_LEAGUE_CUP"
+  | "EUROPEAN_CUP"
+  | "EUROPEAN_QUALIFICATION"
+  | "DOMESTIC_SUPER_CUP"
+  | "OTHER";
+
 export type IngestionStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "PARTIAL";
 
 export interface Page<T> {
@@ -23,6 +32,7 @@ export interface CompetitionSummary {
   name: string;
   country: string;
   type: CompetitionType;
+  category: CompetitionCategory | null;
   seasonCount: number;
   seasons: Array<{ id: string; name: string }>;
 }

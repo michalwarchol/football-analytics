@@ -6,7 +6,7 @@ Private, local workspace for pre-match football data. Phase 1 stores matches. Ph
 
 The Next.js dashboard reads a NestJS API. The API reads PostgreSQL through Prisma 7 and the `pg` driver adapter. Ingestion commands in the API normalize provider data and keep the raw payload. A FastAPI service is present for later dataset and model work.
 
-Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), and [docs/model-evaluation.md](docs/model-evaluation.md).
+Details are in [docs/architecture.md](docs/architecture.md), [docs/database.md](docs/database.md), [docs/data-sources.md](docs/data-sources.md), [docs/feature-engineering.md](docs/feature-engineering.md), [docs/historical-datasets.md](docs/historical-datasets.md), [docs/historical-data-acquisition.md](docs/historical-data-acquisition.md), [docs/data-coverage.md](docs/data-coverage.md), [docs/statistical-models.md](docs/statistical-models.md), [docs/model-training.md](docs/model-training.md), [docs/model-evaluation.md](docs/model-evaluation.md), [docs/cross-competition-data.md](docs/cross-competition-data.md), [docs/cross-competition-features.md](docs/cross-competition-features.md), [docs/cross-competition-models.md](docs/cross-competition-models.md), and [docs/cross-competition-evaluation.md](docs/cross-competition-evaluation.md).
 
 ```text
 apps/web                 Next.js dashboard
@@ -84,7 +84,16 @@ pnpm ml:dataset:build:historical -- --competition "Premier League" --country Eng
 pnpm ml:models:train
 pnpm ml:models:evaluate
 pnpm ml:models:compare
+pnpm data:footystats:discover:cups
+pnpm data:footystats:plan:cups
+pnpm data:footystats:import:cups
+pnpm data:coverage:cups
+pnpm ml:dataset:build:cross-competition
+pnpm ml:models:train:context
+pnpm ml:models:ablation
 ```
+
+Cup imports stay in dry-run until `--execute` is added. League-only features are unchanged. Cross-competition features are the separate `cross_competition_v1` set.
 
 `pnpm dev` starts the API and the dashboard. Start Python separately:
 
@@ -153,6 +162,6 @@ Other commands:
 
 ## Next phases
 
-1. Keep the raw provider responses when new seasons are imported.
-2. Compare the statistical probabilities with prices only where the capture time is known.
-3. Keep stating uncertainty. A high probability or a positive expected value is not a promise of profit.
+1. Import the discovered cup seasons with `--execute` after reviewing the dry-run plan.
+2. Rebuild `cross_competition_v1` and compare variants on walk-forward seasons. Do not tune on the exposed 2024/2025 and 2025/2026 block.
+3. Phase 4 can fit a tree model on variant B or C. It should not place bets or treat a probability as a certain result.

@@ -1,3 +1,4 @@
+import type { CompetitionCategory, CompetitionType } from "@football-analytics/shared";
 import type { HistoricalImportConfig } from "./config.js";
 import { competitionExternalId, seasonInRange, seasonNamesInRange } from "./config.js";
 
@@ -21,6 +22,12 @@ export interface DiscoveredCompetition {
   availability: "MATCHED" | "AMBIGUOUS" | "NOT_FOUND";
   candidates: Array<{ providerName: string; country: string; leagueName: string }>;
   seasons: DiscoveredSeason[];
+  internalName?: string | null;
+  category?: CompetitionCategory | null;
+  providerType?: CompetitionType;
+  entitlement?: "UNKNOWN" | "SELECTED" | "NOT_SELECTED";
+  limitations?: string[];
+  selectedForImport?: boolean;
 }
 
 export interface SeasonDiscoveryManifest {
@@ -36,11 +43,12 @@ export interface SeasonDiscoveryManifest {
   competitions: DiscoveredCompetition[];
 }
 
-interface ProviderLeague {
+export interface ProviderLeague {
   name: string;
   leagueName: string;
   country: string;
   seasons: Array<{ id: string; year: number | string }>;
+  source: Record<string, unknown>;
 }
 
 /**
@@ -215,6 +223,27 @@ function leagueMatches(league: ProviderLeague, selector: { name: string; country
   return true;
 }
 
+export function parseProviderLeagues(leagues: unknown[]): Array<ProviderLeague | { error: string }> {
+  return leagues.map(readLeague);
+}
+
+export function readEntitlement(record: Record<string, unknown>): "UNKNOWN" | "SELECTED" | "NOT_SELECTED" {
+  const keys = ["selected", "subscribed", "subscription", "entitled", "access"];
+  for (const key of keys) {
+    if (!(key in record)) {
+      continue;
+    }
+    const value = record[key];
+    if (value === true || value === "true" || value === "yes" || value === "selected") {
+      return "SELECTED";
+    }
+    if (value === false || value === "false" || value === "no" || value === "unselected") {
+      return "NOT_SELECTED";
+    }
+  }
+  return "UNKNOWN";
+}
+
 function readLeague(value: unknown): ProviderLeague | { error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { error: "league entry is not an object" };
@@ -245,5 +274,6 @@ function readLeague(value: unknown): ProviderLeague | { error: string } {
     leagueName: record.league_name,
     country: record.country,
     seasons,
+    source: record,
   };
 }

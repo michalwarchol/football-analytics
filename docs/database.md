@@ -37,7 +37,7 @@ A match requires two different teams. That rule, non-negative scores, statistic 
 | Data source | `identifier` |
 | Competition | name, country, and type |
 | Season | competition and name |
-| Match | season, home team, and away team. Kickoff is not part of the identity |
+| Match | season, home team, away team, and fixture key. League rows use an empty fixture key. A cup replay uses the provider match id |
 | Match statistics | match, team, and data source |
 | Player match statistics | player, match, and data source |
 | Team snapshot | team, season, source, and `asOf` |
@@ -50,7 +50,7 @@ A match requires two different teams. That rule, non-negative scores, statistic 
 
 The odds unique index is created in SQL because a Prisma `@@unique` would treat two null lines as different prices. Do not drop `OddsSnapshot_market_identity_key`.
 
-A second match between the same home and away teams in one season cannot be stored yet. Two-legged ties that swap the home team are different fixtures. A cup replay with the same home team needs a later fixture slot.
+A league match keeps an empty `fixtureKey`, so a reschedule still updates the same row. A cup match stores the provider match id in `fixtureKey`, so a replay between the same home and away teams is a separate row. `scoreSemantics` says whether `homeGoals` and `awayGoals` are the regulation score. `UNKNOWN` leaves those columns null and keeps the provider total in `reportedHomeGoals` and `reportedAwayGoals`.
 
 Re-importing the same payload does not create another match, team, or season. Odds and team snapshots are insert-only. If a later payload disagrees with an existing snapshot, the old snapshot stays and the run records `snapshot_conflict`.
 

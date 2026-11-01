@@ -41,6 +41,7 @@ async function truncate(): Promise<void> {
       "Match",
       "Player",
       "Team",
+      "TeamMappingReview",
       "Season",
       "Competition",
       "DataSource"

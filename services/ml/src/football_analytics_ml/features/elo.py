@@ -33,6 +33,7 @@ class EloMatch:
     away_team_id: str
     home_goals: int
     away_goals: int
+    home_advantage: float | None = None
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,8 @@ class EloEngine:
         base: dict[str, float] = {}
         seasons: dict[str, str] = {}
         for match, home_pre, away_pre in prepared:
-            expected_home = expected_home_score(home_pre, away_pre, self.home_advantage)
+            advantage = self.home_advantage if match.home_advantage is None else match.home_advantage
+            expected_home = expected_home_score(home_pre, away_pre, advantage)
             home_actual, away_actual = _actual_scores(match.home_goals, match.away_goals)
             deltas[match.home_team_id] = deltas.get(match.home_team_id, 0.0) + self.k_factor * (
                 home_actual - expected_home

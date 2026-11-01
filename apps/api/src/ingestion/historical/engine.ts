@@ -18,6 +18,15 @@ export interface ImportTarget {
   competitionCountry: string;
   competitionExternalId: string;
   providerName: string;
+  competitionType: "LEAGUE" | "CUP" | "INTERNATIONAL" | "OTHER";
+  competitionCategory:
+    | "DOMESTIC_LEAGUE"
+    | "DOMESTIC_CUP"
+    | "DOMESTIC_LEAGUE_CUP"
+    | "EUROPEAN_CUP"
+    | "EUROPEAN_QUALIFICATION"
+    | "DOMESTIC_SUPER_CUP"
+    | "OTHER";
   seasonName: string;
   seasonExternalId: string;
   categories: HistoricalDataCategory[];
@@ -109,6 +118,8 @@ export async function buildImportPlan(
         competitionCountry: competition.country,
         competitionExternalId: competition.competitionExternalId,
         providerName: competition.providerName ?? competition.name,
+        competitionType: competition.providerType ?? "LEAGUE",
+        competitionCategory: competition.category ?? "DOMESTIC_LEAGUE",
         seasonName: season.name,
         seasonExternalId: season.providerSeasonId,
         categories,
@@ -289,7 +300,8 @@ async function importSeason(
         externalId: target.competitionExternalId,
         name: target.competitionName,
         country: target.competitionCountry,
-        type: "LEAGUE",
+        type: target.competitionType,
+        category: target.competitionCategory,
       },
       seasonExternalId: target.seasonExternalId,
       seasonName: target.seasonName,
@@ -332,7 +344,12 @@ async function importSeason(
     });
     return { result: { ...base, status: decision.status, message: decision.message ?? "Season persisted." }, stop: null };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Season import failed";
+    const accessLimited = error instanceof ProviderRequestError && (isAuthenticationStatus(error.status) || error.status === 402);
+    const message = accessLimited
+      ? "SUBSCRIPTION_OR_ACCESS: the provider refused this season. This is an access limitation, not a score-normalization failure."
+      : error instanceof Error
+        ? error.message
+        : "Season import failed";
     const recordsPersisted = await countSeasonMatches(prisma, dataSourceId, target.seasonExternalId);
     const status = recordsPersisted > 0 ? "PARTIAL" : "FAILED";
     await finishAll(prisma, checkpoints, {
@@ -342,10 +359,14 @@ async function importSeason(
       recordsPersisted,
       providerTotalResults: null,
       lastError: message,
-      summary: { categories: target.categories },
+      summary: {
+        categories: target.categories,
+        ...(accessLimited ? { limitation: "SUBSCRIPTION_OR_ACCESS" } : {}),
+      },
     });
     const stop =
-      error instanceof ProviderRequestError && (isAuthenticationStatus(error.status) || error.status === 429)
+      error instanceof ProviderRequestError &&
+      (isAuthenticationStatus(error.status) || error.status === 429 || error.status === 402)
         ? message
         : null;
     return { result: { ...base, status, message }, stop };

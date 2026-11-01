@@ -88,6 +88,7 @@ describe("historical integrity", () => {
         "RawProviderRecord",
         "ProviderEntityMapping",
         "DataIngestionRun",
+        "TeamMappingReview",
         "Match",
         "Player",
         "Team",

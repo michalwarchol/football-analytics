@@ -19,7 +19,11 @@
     "footystats:discover": "tsx src/cli/footystats-discover.ts",
     "footystats:plan": "tsx src/cli/footystats-plan.ts",
     "footystats:backfill": "tsx src/cli/footystats-backfill.ts",
-    "coverage:report": "tsx src/cli/coverage-report.ts"
+    "coverage:report": "tsx src/cli/coverage-report.ts",
+    "footystats:cups:discover": "tsx src/cli/footystats-cups.ts discover",
+    "footystats:cups:plan": "tsx src/cli/footystats-cups.ts plan",
+    "footystats:cups:import": "tsx src/cli/footystats-cups.ts import",
+    "footystats:cups:coverage": "tsx src/cli/footystats-cups.ts coverage"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

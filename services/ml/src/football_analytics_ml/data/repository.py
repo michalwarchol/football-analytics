@@ -89,7 +89,7 @@ class FootballRepository:
     def list_competitions(self) -> list[CompetitionRecord]:
         sql = text(
             """
-            SELECT id, name, country, type::text AS competition_type
+            SELECT id, name, country, type::text AS competition_type, category::text AS category
             FROM "Competition"
             ORDER BY name, country, id
             """
@@ -100,6 +100,7 @@ class FootballRepository:
                 name=str(row["name"]),
                 country=str(row["country"]),
                 competition_type=str(row["competition_type"]),
+                category=None if row["category"] is None else str(row["category"]),
             )
             for row in self._rows(sql, {})
         ]
@@ -168,7 +169,12 @@ class FootballRepository:
               m."kickoffPrecision"::text AS kickoff_precision,
               m.status::text AS status,
               m."homeGoals" AS home_goals,
-              m."awayGoals" AS away_goals
+              m."awayGoals" AS away_goals,
+              c.category::text AS competition_category,
+              m."scoreSemantics"::text AS score_semantics,
+              m."neutralVenue" AS neutral_venue,
+              m."noHomeAway" AS no_home_away,
+              m."extraTimeMinutes" AS extra_time_minutes
             FROM "Match" m
             JOIN "Season" s ON s.id = m."seasonId"
             JOIN "Competition" c ON c.id = s."competitionId"
@@ -194,6 +200,11 @@ class FootballRepository:
                 status=str(row["status"]),
                 home_goals=_optional_int(row["home_goals"]),
                 away_goals=_optional_int(row["away_goals"]),
+                competition_category=None if row["competition_category"] is None else str(row["competition_category"]),
+                score_semantics=None if row["score_semantics"] is None else str(row["score_semantics"]),
+                neutral_venue=None if row["neutral_venue"] is None else bool(row["neutral_venue"]),
+                no_home_away=None if row["no_home_away"] is None else bool(row["no_home_away"]),
+                extra_time_minutes=_optional_int(row["extra_time_minutes"]),
             )
             for row in self._rows(sql, {"competition_id": competition_id})
         ]

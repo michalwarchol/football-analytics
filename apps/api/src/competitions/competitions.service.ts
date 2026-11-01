@@ -17,6 +17,7 @@ export class CompetitionsService {
       name: competition.name,
       country: competition.country,
       type: competition.type,
+      category: competition.category,
       seasonCount: competition.seasons.length,
       seasons: competition.seasons,
     }));

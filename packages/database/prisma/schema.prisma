@@ -20,6 +20,7 @@ model DataSource {
   rawRecords             RawProviderRecord[]
   ingestionRuns          DataIngestionRun[]
   importCheckpoints      HistoricalImportCheckpoint[]
+  teamMappingReviews     TeamMappingReview[]
   oddsSnapshots          OddsSnapshot[]
   teamSnapshots          TeamStatisticsSnapshot[]
   availability           PlayerAvailability[]
@@ -36,11 +37,40 @@ enum CompetitionType {
   OTHER
 }
 
+/// Finer than `CompetitionType`. Prediction targets and historical context are configured separately.
+enum CompetitionCategory {
+  DOMESTIC_LEAGUE
+  DOMESTIC_CUP
+  DOMESTIC_LEAGUE_CUP
+  EUROPEAN_CUP
+  EUROPEAN_QUALIFICATION
+  DOMESTIC_SUPER_CUP
+  OTHER
+}
+
+/// What a stored score represents. Null on a legacy league row means the importer predates this column.
+/// Cup rows must set this explicitly. UNKNOWN scores are not regulation-time goals.
+enum ScoreSemantics {
+  REGULATION
+  AFTER_EXTRA_TIME
+  SHOOTOUT
+  UNKNOWN
+}
+
+enum TeamMappingReviewStatus {
+  PENDING
+  CONFLICT
+  RESOLVED
+  IGNORED
+}
+
 model Competition {
   id        String          @id @default(uuid()) @db.Uuid
   name      String
   country   String
   type      CompetitionType
+  /// Null until a classification config or migration assigns one. Not inferred from the name alone.
+  category  CompetitionCategory?
   createdAt DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt DateTime        @updatedAt @db.Timestamptz(6)
 
@@ -149,6 +179,22 @@ model Match {
   awayGoals         Int?
   venue             String?
   round             String?
+  /// Empty for a domestic-league fixture. A cup meeting uses the provider match id so a replay can be stored.
+  fixtureKey        String           @default("")
+  scoreSemantics    ScoreSemantics?
+  /// Provider goal totals when they are not a verified regulation-time score. Never copied into homeGoals.
+  reportedHomeGoals Int?
+  reportedAwayGoals Int?
+  /// Additional minutes beyond 90, only when the provider states them. Not assumed to be 30.
+  extraTimeMinutes  Int?
+  homeGoalsAfterExtraTime Int?
+  awayGoalsAfterExtraTime Int?
+  penaltyHomeGoals  Int?
+  penaltyAwayGoals  Int?
+  neutralVenue      Boolean?
+  noHomeAway        Boolean?
+  stage             String?
+  leg               Int?
   createdAt         DateTime         @default(now()) @db.Timestamptz(6)
   updatedAt         DateTime         @updatedAt @db.Timestamptz(6)
 
@@ -160,9 +206,9 @@ model Match {
   oddsSnapshots     OddsSnapshot[]
   mappings          ProviderEntityMapping[]
 
-  /// Fixture identity is season plus home and away team. Kickoff is excluded so a reschedule updates this row.
-  /// A season that plays the same home and away teams more than once is not representable yet.
-  @@unique([seasonId, homeTeamId, awayTeamId])
+  /// League rows keep an empty fixtureKey, so a reschedule still updates the same match.
+  /// Cup rows put the provider match id in fixtureKey, so a replay is a different match.
+  @@unique([seasonId, homeTeamId, awayTeamId, fixtureKey])
   @@index([seasonId])
   @@index([kickoffTime])
   @@index([status])
@@ -503,4 +549,24 @@ model HistoricalImportAttempt {
   checkpoint HistoricalImportCheckpoint @relation(fields: [checkpointId], references: [id], onDelete: Cascade)
 
   @@index([checkpointId, startedAt])
+}
+
+/// An auditable team-mapping decision. Rows are not automatic links.
+/// The same provider id keeps its canonical team. A new provider id is never merged on name alone.
+model TeamMappingReview {
+  id              String                  @id @default(uuid()) @db.Uuid
+  dataSourceId    String                  @db.Uuid
+  externalId      String
+  observedName    String
+  candidateTeamId String?                 @db.Uuid
+  status          TeamMappingReviewStatus
+  reason          String
+  createdAt       DateTime                @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime                @updatedAt @db.Timestamptz(6)
+
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([dataSourceId, externalId, observedName])
+  @@index([status])
+  @@index([candidateTeamId])
 }
