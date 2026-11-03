@@ -104,6 +104,7 @@ def aligned_model_sample(
     per_model: dict[str, list[dict[str, object]]] = {"xgboost_c": [], "elo": []}
     excluded = {"not_prospective": 0, "other_policy": 0, "not_active": 0, "late": 0, "pending_or_invalid": 0}
     by_match: dict[str, dict[str, dict[str, object]]] = {}
+    ambiguous: set[str] = set()
     for row in rows:
         if str(row.get("origin")) != "PROSPECTIVE":
             excluded["not_prospective"] += 1
@@ -124,8 +125,16 @@ def aligned_model_sample(
             continue
         if model in per_model:
             per_model[model].append(row)
-        by_match.setdefault(match_id, {})[model] = row
-    both = {match_id: models for match_id, models in by_match.items() if "xgboost_c" in models and "elo" in models}
+        current = by_match.setdefault(match_id, {})
+        if model in current:
+            ambiguous.add(match_id)
+            continue
+        current[model] = row
+    both = {
+        match_id: models
+        for match_id, models in by_match.items()
+        if match_id not in ambiguous and "xgboost_c" in models and "elo" in models
+    }
     return {
         "policy_name": policy_name,
         "eligible_predictions": {name: len(items) for name, items in per_model.items()},
@@ -133,6 +142,7 @@ def aligned_model_sample(
         "comparison": both,
         "per_model": per_model,
         "excluded": excluded,
+        "ambiguous_model_versions": len(ambiguous),
         "pending": sum(1 for outcome in outcomes.values() if outcome.get("exclusion_reason") == "not_finished"),
         "sample_establishes_superiority": False,
     }

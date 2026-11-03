@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { createPrismaClient } from "@football-analytics/database";
 import { FootyStatsClient, ProviderRequestError, isAuthenticationStatus } from "../ingestion/footystats/client.js";
 import { readCurrentSeasonConfig, type CurrentSeasonConfig } from "../ingestion/current/config.js";
+import { buildCurrentSeasonHealth, writeCurrentSeasonHealth } from "../ingestion/current/health.js";
 import { buildCurrentSeasonPlan, type CurrentSeasonPlan } from "../ingestion/current/plan.js";
 import { parseHistoricalImportConfig, type HistoricalImportConfig } from "../ingestion/historical/config.js";
 import { buildDiscoveryManifest, type SeasonDiscoveryManifest } from "../ingestion/historical/discovery.js";
@@ -23,8 +24,8 @@ const code = await run(command, process.argv.slice(3));
 process.exitCode = code;
 
 async function run(name: string | undefined, argv: string[]): Promise<number> {
-  if (name !== "plan" && name !== "sync") {
-    console.error("Use plan or sync.");
+  if (name !== "plan" && name !== "sync" && name !== "health") {
+    console.error("Use plan, sync, or health.");
     return 2;
   }
   loadRepoEnv();
@@ -37,7 +38,7 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
     },
   });
   if (name === "plan" && (values.execute || values.discover)) {
-    console.error("data:current:plan never calls the provider. Use data:current:sync -- --execute to import.");
+    console.error("data:current:plan never calls the provider. Use data:current:sync --execute to import.");
     return 2;
   }
   if (values.discover && !values.execute) {
@@ -45,6 +46,22 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
     return 2;
   }
   const config = await readCurrentSeasonConfig(values.config);
+  if (name === "health") {
+    if (values.execute || values.discover) {
+      console.error("data:current:health only reads the database. It does not call FootyStats.");
+      return 2;
+    }
+    const prisma = createPrismaClient();
+    try {
+      const report = await buildCurrentSeasonHealth(prisma, config);
+      const output = repoPath("services/ml/artifacts/prospective/reports/current-season-ingestion-health.json");
+      await writeCurrentSeasonHealth(report, output);
+      console.log(JSON.stringify({ report: output, warnings: report.warnings, fixtures: report.leagues.map((league) => ({ competition: league.competition, fixtures: league.fixtures, latestFetchedAt: league.latestFetchedAt })) }, null, 2));
+      return 0;
+    } finally {
+      await prisma.$disconnect();
+    }
+  }
   if (values.discover) {
     const discovered = await discover(config);
     if (discovered !== 0) {

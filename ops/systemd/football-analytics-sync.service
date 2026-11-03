@@ -1,0 +1,14 @@
+[Unit]
+Description=Football analytics current-season sync
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/football-analytics
+EnvironmentFile=-/opt/football-analytics/.env
+ExecStart=/usr/bin/flock -n /var/lock/football-analytics-sync.lock /usr/bin/pnpm data:current:sync --execute
+StandardOutput=append:/var/log/football-analytics/sync.log
+StandardError=append:/var/log/football-analytics/sync.log
+Nice=10
+# Secrets stay in EnvironmentFile. Do not put FOOTYSTATS_API_KEY in ExecStart.

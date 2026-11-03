@@ -35,6 +35,6 @@ The default evaluation policy is `lead-24h`. Late and early policies are omitted
 
 ## Scheduling
 
-`scheduler_enabled` is false. `pnpm ml:prospective:schedule` prints the manual order and exits. After the dry run, the explicit import, and a stored prediction have been checked by hand, set `scheduler_enabled` to true and call `pnpm ml:prospective:schedule -- --once` from cron. That command still does not call FootyStats. Current-season sync stays `pnpm data:current:sync -- --execute`.
+`scheduler_enabled` is false. `pnpm ml:prospective:schedule` prints the manual order and exits. After the dry run, the explicit import, and a stored prediction have been checked by hand, set `scheduler_enabled` to true and call `pnpm ml:prospective:schedule --once` from cron. That command still does not call FootyStats. Current-season sync stays `pnpm data:current:sync --execute`. See `docs/prospective-automation.md`.
 
 Do not read a small completed sample as evidence that one model is superior.

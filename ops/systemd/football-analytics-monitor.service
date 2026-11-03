@@ -1,0 +1,11 @@
+[Unit]
+Description=Football analytics prospective monitoring
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/football-analytics
+EnvironmentFile=-/opt/football-analytics/.env
+ExecStart=/usr/bin/flock -n /var/lock/football-analytics-monitor.lock /bin/sh -c '/usr/bin/pnpm ml:prospective:evaluate && /usr/bin/pnpm ml:prospective:report && /usr/bin/pnpm ml:prospective:health'
+StandardOutput=append:/var/log/football-analytics/monitor.log
+StandardError=append:/var/log/football-analytics/monitor.log

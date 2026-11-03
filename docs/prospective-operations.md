@@ -1,0 +1,115 @@
+# Prospective operations
+
+Phase 5.1 runs the prospective ledger as an explicit workflow. A probability is not a guaranteed result, and this application does not place bets.
+
+The stored models remain `xgboost_c` `1.0.0` and `elo` `1.0.0`. Reports under `services/ml/artifacts/prospective/reports/` are local artifacts. They do not replace the immutable prediction rows.
+
+## Manual daily run
+
+The private single-user workflow is `pnpm daily`. It does not install cron jobs or systemd timers, and it does not start a background service. `scheduler_enabled` stays false. Run it when you want a refresh.
+
+```bash
+pnpm daily:check
+pnpm daily
+```
+
+`pnpm daily:check` is a dry run. It checks configuration, reports whether `FOOTYSTATS_API_KEY` is present without printing it, builds the current-season plan, reads ingestion health, and previews `manual-daily-v1` candidates. It does not call FootyStats and it does not insert probabilities.
+
+`pnpm daily` performs the same checks and then runs the paid synchronization. Prediction generation runs only after that synchronization succeeds and the target leagues with stored fixtures are inside `manual_daily.stale_fetch_hours`. A failed sync, a stale fetch, or a missing model artifact stops new predictions. Zero eligible fixtures is a successful prediction step with `predictions_generated` equal to 0.
+
+The command holds `services/ml/artifacts/prospective/reports/.daily.lock` and the existing workflow lock. A second run exits instead of overlapping. Previous probability rows stay immutable. The same fixture, model version, policy, and scheduled kickoff is skipped. A changed kickoff inserts a new row and supersedes the previous active row for that policy.
+
+Execution order:
+
+1. Check configuration.
+2. Validate API credentials without exposing them.
+3. Generate the current-season synchronization plan.
+4. Synchronize the configured current leagues and cups (`pnpm data:current:sync --execute` only on `pnpm daily`).
+5. Update fixtures, results, and statistics in that same sync. `config/current-season.json` already requests match and team statistics.
+6. Check ingestion health.
+7. Check prediction freshness for the five domestic leagues.
+8. Identify eligible upcoming matches.
+9. Generate and save `manual-daily-v1` predictions for `xgboost_c` and `elo`.
+10. Associate completed regulation results with prior predictions.
+11. Calculate evaluation metrics for that policy.
+12. Write monitoring JSON. Timestamped files are kept. `latest-monitoring.json` from the `lead-24h` report command is not replaced.
+13. Print one JSON summary.
+
+`matches_completed` is the change in stored league matches whose status is `FINISHED` between the health read before sync and the health read after it. `api_requests_made`, `fixtures_added`, and `fixtures_updated` come from the sync report. A missing count stays null.
+
+The summary distinguishes `synchronization.status` from `predictions.status`. Provider failures are labeled `api_rate_limit`, `footystats_authentication`, `provider_downtime`, or `database_connection` when the message identifies them. The process exits 2 for configuration or credentials, 1 for an operational block, and 0 when the run finishes, including a run with no eligible match.
+
+Cups in `config/current-season.json` are synchronized for context. `manual-daily-v1` stores probabilities only for the five domestic leagues named in `config/prospective.json`.
+
+## Policies
+
+`lead-24h` is unchanged. A row with that policy was created inside the configured window around 24 hours before the scheduled kickoff. `pnpm ml:prospective:predict` still uses that policy unless `--policy manual-daily-v1` is passed.
+
+`manual-daily-v1` is the manual horizon:
+
+- Kickoff is an instant between 6 and 48 hours after the real creation clock.
+- The competition is one of the five target leagues.
+- The match is `SCHEDULED`. Postponed, cancelled, and abandoned matches are skipped.
+- Features can be generated. The feature cutoff is the creation clock, so later observations are not used.
+- Freshness is not `BLOCKED` or `STALE`.
+- Creation time, actual lead time, policy name, model name, model version, feature fingerprint, and freshness are stored on the row.
+- The policy name is `manual-daily-v1`. It is not relabeled `lead-24h`.
+- Nothing is stored at or after kickoff, and the creation timestamp is not backdated.
+
+Configuration lives in `manual_daily` inside `config/prospective.json`: horizon, target competitions, the current-season sync file, freshness limit, model versions, JSON logging with credential redaction, and the duplicate key. The API request scope remains `config/current-season.json`. No new HTTP route was added. `GET /api/predictions/evaluation?policy=manual-daily-v1` reads the existing evaluation route.
+
+## Workflow
+
+The explicit order is:
+
+1. Check the current-season plan without calling FootyStats.
+2. Read ingestion health from the database.
+3. Synchronize the ongoing season only when you pass `--execute` to the sync command.
+4. Confirm the latest observation fetch is inside `stale_fetch_hours`.
+5. Discover league fixtures whose kickoff is an instant.
+6. Build point-in-time features. Missing values stay null.
+7. Score `xgboost_c` and `elo`.
+8. Insert probabilities. Creation time is the clock. A duplicate policy and kickoff is skipped.
+9. Attach finished regulation results.
+10. Score the `lead-24h` sample.
+11. Write monitoring, comparison, freshness, and distribution reports.
+
+`pnpm ml:prospective:workflow` remains the `lead-24h` dry run. It takes a file lock at `services/ml/artifacts/prospective/reports/.workflow.lock` and does not call FootyStats. `--execute` stores `lead-24h` predictions only when the latest current-season fetch is recent. `--include-sync` does not call the provider from this process. The manual daily command is the path that calls sync, and it does so as `pnpm data:current:sync --execute` before the horizon policy.
+
+A failed step appends `operational-failures.jsonl`. Stored probabilities are not edited to repair a later failure.
+
+## Commands
+
+```bash
+pnpm data:current:plan
+pnpm data:current:health
+pnpm data:current:sync --execute
+pnpm ml:prospective:freeze
+pnpm ml:prospective:predict
+pnpm ml:prospective:predict --execute
+pnpm ml:prospective:evaluate
+pnpm ml:prospective:compare
+pnpm ml:prospective:distribution
+pnpm ml:prospective:report
+pnpm ml:prospective:audit
+pnpm ml:prospective:health
+pnpm ml:prospective:workflow
+pnpm ml:prospective:refit
+```
+
+`predict` without `--execute` does not write the ledger. `audit` and `health` do not rewrite predictions or results.
+
+## Recovery
+
+After downtime:
+
+- Run `pnpm data:current:health` and, when you intend to spend API quota, `pnpm data:current:sync --execute`.
+- Run `pnpm ml:prospective:health`.
+- A fixture whose 24-hour window closed with no on-time row is `MISSED` when the fixture was already observed before the window ended.
+- A fixture first stored after the window ended is `DISCOVERED_LATE`.
+- Do not pass a backdated timestamp and do not pass `--allow-late` to manufacture an on-time row.
+- An interrupted sync leaves a `PARTIAL` or `FAILED` checkpoint. The next explicit sync resumes that season. A `COMPLETED` checkpoint for an older season is a different season id and does not block `2026/2027`.
+
+## What the first five matches showed
+
+The November 2, 2026 cohort is five finished league matches and ten on-time `lead-24h` rows. Elo argmax accuracy on that cohort is 0 because each Elo vector's largest probability is a different class from the regulation result. The label is home goals compared with away goals. XGBoost is correct on one home win and one away win in the same column order, so the result is not a swapped home/away encoding. Five matches do not establish that one model is better.

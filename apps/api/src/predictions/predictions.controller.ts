@@ -26,6 +26,12 @@ export class PredictionsController {
     return this.predictions.evaluation(query);
   }
 
+  @Get("predictions/fixtures")
+  @ApiOkResponse({ description: "Prospective predictions grouped by fixture. Probabilities are not guaranteed outcomes." })
+  fixtures(@Query() query: PredictionQueryDto) {
+    return this.predictions.fixtures(query);
+  }
+
   @Get("predictions/:id")
   @ApiOkResponse({ description: "One prospective prediction" })
   get(@Param("id", new ParseUUIDPipe()) id: string) {

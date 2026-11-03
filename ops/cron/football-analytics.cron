@@ -1,0 +1,8 @@
+# Example only. Install with `crontab` after editing the path and creating the log directory.
+# Secrets come from the shell profile or an EnvironmentFile equivalent, not from these lines.
+SHELL=/bin/bash
+PATH=/usr/bin:/bin
+
+0 */6 * * * cd /opt/football-analytics && flock -n /var/lock/football-analytics-sync.lock pnpm data:current:sync --execute >> /var/log/football-analytics/sync.log 2>&1
+*/30 * * * * cd /opt/football-analytics && flock -n /var/lock/football-analytics-predict.lock pnpm ml:prospective:workflow --execute >> /var/log/football-analytics/predict.log 2>&1
+15 6 * * * cd /opt/football-analytics && flock -n /var/lock/football-analytics-monitor.lock sh -c 'pnpm ml:prospective:evaluate && pnpm ml:prospective:report && pnpm ml:prospective:health' >> /var/log/football-analytics/monitor.log 2>&1

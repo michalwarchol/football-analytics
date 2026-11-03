@@ -17,6 +17,9 @@ from football_analytics_ml.evaluation.metrics import (
 )
 from football_analytics_ml.models.base import MatchPrediction, validate_outcome_probabilities
 from football_analytics_ml.prospective.ledger import aligned_model_sample, classify_match_outcome
+from football_analytics_ml.prospective.per_match import accuracy as row_accuracy
+from football_analytics_ml.prospective.per_match import mean_metric, score_prediction
+from football_analytics_ml.prospective.timing import lead_time_group
 
 
 def build_evaluation_report(
@@ -37,6 +40,9 @@ def build_evaluation_report(
             "observed_at": None if observed_at is None else observed_at.get(str(match["match_id"])),
         }
     sample = aligned_model_sample(predictions, outcomes, policy_name=policy_name)
+    tolerance = 120.0 if policy_name == "manual-daily-v1" else None
+    comparison_map, incompatible_timestamps = _compatible_comparison(sample["comparison"], tolerance)
+    sample = {**sample, "comparison": comparison_map, "comparison_matches": len(comparison_map)}
     per_model = {}
     for name, rows in sample["per_model"].items():
         per_model[name] = _metrics(rows, outcomes)
@@ -45,6 +51,7 @@ def build_evaluation_report(
         for name in ("xgboost_c", "elo")
     }
     comparison = {name: _metrics(rows, outcomes) for name, rows in comparison_rows.items()}
+    per_match = _per_match(sample["comparison"], outcomes)
     leagues = _by_league(sample["comparison"])
     lead_hours = [
         float(row["actual_lead_hours"])
@@ -62,11 +69,27 @@ def build_evaluation_report(
         "excluded": sample["excluded"],
         "per_model": per_model,
         "comparison_on_identical_fixtures": comparison,
+        "per_match": per_match,
+        "per_match_aggregate": aggregate_from_per_match(per_match),
         "per_league": leagues,
         "lead_time_hours": _distribution(lead_hours),
+        "lead_time_groups": _lead_groups(predictions, policy_name),
+        "comparison_exclusions": {
+            "incompatible_timestamps": incompatible_timestamps,
+            "ambiguous_model_versions": sample.get("ambiguous_model_versions", 0),
+            "timestamp_tolerance_seconds": tolerance,
+        },
         "superiority": {
             "established": False,
             "statement": "A prospective sample does not establish that one model is superior to the other.",
+        },
+        "cross_policy": {
+            "fair_comparison_claimed": False,
+            "automatic_tuning": False,
+            "statement": (
+                "A comparison between policies is not fair unless the lead-time distribution and the evaluated "
+                "fixtures are the same. This report does not make that claim and does not tune either model."
+            ),
         },
         "outcomes": outcomes,
     }
@@ -106,12 +129,132 @@ def _metrics(rows: list[dict[str, Any]], outcomes: dict[str, dict[str, Any]]) ->
     }
 
 
+def _per_match(comparison: dict[str, dict[str, dict[str, Any]]], outcomes: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for match_id, models in sorted(comparison.items()):
+        outcome = outcomes[match_id]
+        label = outcome.get("result")
+        if label is None:
+            continue
+        home_goals = outcome.get("home_goals")
+        away_goals = outcome.get("away_goals")
+        scored = {}
+        for name, row in models.items():
+            metrics = score_prediction(float(row["home_win"]), float(row["draw"]), float(row["away_win"]), str(label))
+            scored[name] = {
+                "model_version": row.get("model_version"),
+                "probabilities": {
+                    "H": float(row["home_win"]),
+                    "D": float(row["draw"]),
+                    "A": float(row["away_win"]),
+                },
+                "log_loss": metrics["log_loss"],
+                "brier_score": metrics["brier_score"],
+                "argmax": metrics["argmax"],
+                "correct": metrics["correct"],
+                "created_at": row.get("created_at"),
+                "freshness": row.get("freshness_status"),
+                "timing": row.get("timing"),
+                "policy_name": row.get("policy_name"),
+            }
+        anchor = models.get("xgboost_c") or next(iter(models.values()))
+        rows.append(
+            {
+                "match_id": match_id,
+                "match_name": f"{anchor.get('home_team')} vs {anchor.get('away_team')}",
+                "league": anchor.get("competition_name"),
+                "kickoff": anchor.get("scheduled_kickoff") or anchor.get("kickoff_time"),
+                "final_score": None if home_goals is None or away_goals is None else f"{home_goals}-{away_goals}",
+                "actual_outcome": label,
+                "models": scored,
+            }
+        )
+    return rows
+
+
+def aggregate_from_per_match(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    names = sorted({name for row in rows for name in row["models"]})
+    summary = {}
+    for name in names:
+        model_rows = [row["models"][name] for row in rows if name in row["models"]]
+        summary[name] = {
+            "matches": len(model_rows),
+            "log_loss": mean_metric(model_rows, "log_loss"),
+            "brier_score": mean_metric(model_rows, "brier_score"),
+            "accuracy": row_accuracy(model_rows),
+        }
+    return summary
+
+
 def _by_league(comparison: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for models in comparison.values():
         league = str(models["xgboost_c"].get("competition_name") or "unknown")
         grouped[league].append(models["xgboost_c"])
     return {league: {"matches": len(rows)} for league, rows in sorted(grouped.items())}
+
+
+def _compatible_comparison(
+    comparison: dict[str, dict[str, dict[str, Any]]],
+    tolerance_seconds: float | None,
+) -> tuple[dict[str, dict[str, dict[str, Any]]], int]:
+    if tolerance_seconds is None:
+        return comparison, 0
+    kept = {}
+    excluded = 0
+    for match_id, models in comparison.items():
+        if _timestamps_compatible(models.get("xgboost_c"), models.get("elo"), tolerance_seconds):
+            kept[match_id] = models
+        else:
+            excluded += 1
+    return kept, excluded
+
+
+def _timestamps_compatible(left: dict[str, Any] | None, right: dict[str, Any] | None, tolerance_seconds: float) -> bool:
+    if not left or not right:
+        return False
+    first = _as_datetime(left.get("created_at"))
+    second = _as_datetime(right.get("created_at"))
+    if first is None or second is None:
+        return False
+    return abs((first - second).total_seconds()) <= tolerance_seconds
+
+
+def _as_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _lead_groups(predictions: list[dict[str, Any]], policy_name: str) -> dict[str, Any]:
+    names = ("6-12h", "12-24h", "24-36h", "36-48h")
+    counts = {name: {"predictions": 0, "fixtures": set()} for name in names}
+    outside = 0
+    for row in predictions:
+        if str(row.get("policy_name")) != policy_name or str(row.get("timing")) != "ON_TIME":
+            continue
+        if str(row.get("record_status") or "ACTIVE") != "ACTIVE":
+            continue
+        raw = row.get("actual_lead_hours")
+        if raw is None:
+            outside += 1
+            continue
+        group = lead_time_group(float(raw))
+        if group is None:
+            outside += 1
+            continue
+        counts[group]["predictions"] += 1
+        counts[group]["fixtures"].add(str(row.get("match_id")))
+    return {
+        **{name: {"predictions": body["predictions"], "fixtures": len(body["fixtures"])} for name, body in counts.items()},
+        "outside_groups": outside,
+    }
 
 
 def _distribution(values: list[float]) -> dict[str, float | int | None]:

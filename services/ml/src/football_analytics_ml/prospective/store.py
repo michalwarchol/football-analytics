@@ -223,11 +223,23 @@ def fetch_predictions(engine: Engine) -> list[dict[str, Any]]:
                   p."awayWinProbability" AS away_win,
                   m.name AS model_name,
                   m.version AS model_version,
+                  m."artifactFingerprint" AS artifact_fingerprint,
                   c.name AS competition_name,
-                  s.name AS season_name
+                  s.name AS season_name,
+                  ht.name AS home_team,
+                  at.name AS away_team,
+                  match.status::text AS match_status,
+                  match."homeGoals" AS home_goals,
+                  match."awayGoals" AS away_goals,
+                  match."scoreSemantics"::text AS score_semantics,
+                  match."kickoffTime" AS kickoff_time,
+                  p."freshnessDetail" AS freshness_detail,
+                  p.provenance AS provenance
                 FROM "ProspectivePrediction" p
                 JOIN "DeployedModel" m ON m.id = p."deployedModelId"
                 JOIN "Match" match ON match.id = p."matchId"
+                JOIN "Team" ht ON ht.id = match."homeTeamId"
+                JOIN "Team" at ON at.id = match."awayTeamId"
                 JOIN "Season" s ON s.id = match."seasonId"
                 JOIN "Competition" c ON c.id = s."competitionId"
                 ORDER BY p."createdAt" ASC, p.id ASC
@@ -235,6 +247,92 @@ def fetch_predictions(engine: Engine) -> list[dict[str, Any]]:
             )
         ).mappings()
         return [dict(row) for row in rows]
+
+
+def fetch_feature_snapshots(engine: Engine, *, policy_name: str = "lead-24h") -> list[dict[str, Any]]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """
+                SELECT p."featureSnapshot" AS snapshot, m.name AS model_name, m.version AS model_version
+                FROM "ProspectivePrediction" p
+                JOIN "DeployedModel" m ON m.id = p."deployedModelId"
+                WHERE p."policyName" = :policy
+                  AND p.timing::text = 'ON_TIME'
+                  AND p."recordStatus"::text = 'ACTIVE'
+                  AND m.name = 'xgboost_c'
+                """
+            ),
+            {"policy": policy_name},
+        ).mappings()
+        payloads = []
+        for row in rows:
+            snapshot = row["snapshot"]
+            if isinstance(snapshot, str):
+                snapshot = json.loads(snapshot)
+            if isinstance(snapshot, dict):
+                payloads.append(snapshot)
+        return payloads
+
+
+def fetch_operational_fixtures(
+    engine: Engine,
+    *,
+    season_name: str,
+    leagues: list[str],
+    policy_name: str,
+) -> tuple[list[dict[str, Any]], datetime | None]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """
+                SELECT
+                  m.id::text AS match_id,
+                  ht.name || ' vs ' || at.name AS match_name,
+                  m."kickoffTime" AS kickoff,
+                  m.status::text AS status,
+                  m."kickoffPrecision"::text AS kickoff_precision,
+                  MIN(o."firstObservedAt") AS first_observed_at,
+                  MAX(o."fetchedAt") AS latest_fetch
+                FROM "Match" m
+                JOIN "Team" ht ON ht.id = m."homeTeamId"
+                JOIN "Team" at ON at.id = m."awayTeamId"
+                JOIN "Season" s ON s.id = m."seasonId"
+                JOIN "Competition" c ON c.id = s."competitionId"
+                LEFT JOIN "MatchObservation" o ON o."matchId" = m.id
+                WHERE s.name = :season
+                  AND c.name = ANY(:leagues)
+                GROUP BY m.id, ht.name, at.name, m."kickoffTime", m.status, m."kickoffPrecision"
+                """
+            ),
+            {"season": season_name, "leagues": leagues},
+        ).mappings()
+        fixtures = [dict(row) for row in rows]
+        prediction_rows = connection.execute(
+            text(
+                """
+                SELECT
+                  p."matchId"::text AS match_id,
+                  p."policyName" AS policy_name,
+                  p.timing::text AS timing,
+                  p."scheduledKickoffTime" AS scheduled_kickoff,
+                  p."recordStatus"::text AS record_status
+                FROM "ProspectivePrediction" p
+                WHERE p."policyName" = :policy
+                """
+            ),
+            {"policy": policy_name},
+        ).mappings()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in prediction_rows:
+        grouped.setdefault(str(row["match_id"]), []).append(dict(row))
+    latest = None
+    for fixture in fixtures:
+        fixture["predictions"] = grouped.get(str(fixture["match_id"]), [])
+        fetched = fixture.get("latest_fetch")
+        if isinstance(fetched, datetime) and (latest is None or fetched > latest):
+            latest = fetched
+    return fixtures, latest
 
 
 def fetch_match_states(engine: Engine, match_ids: list[str]) -> list[dict[str, Any]]:
@@ -245,14 +343,23 @@ def fetch_match_states(engine: Engine, match_ids: list[str]) -> list[dict[str, A
             text(
                 """
                 SELECT
-                  id AS match_id,
-                  status::text AS status,
-                  "homeGoals" AS home_goals,
-                  "awayGoals" AS away_goals,
-                  "scoreSemantics"::text AS score_semantics,
-                  "kickoffTime" AS kickoff_time
-                FROM "Match"
-                WHERE id::text = ANY(:ids)
+                  m.id AS match_id,
+                  m.status::text AS status,
+                  m."homeGoals" AS home_goals,
+                  m."awayGoals" AS away_goals,
+                  m."scoreSemantics"::text AS score_semantics,
+                  m."kickoffTime" AS kickoff_time,
+                  m."kickoffPrecision"::text AS kickoff_precision,
+                  ht.name AS home_team,
+                  at.name AS away_team,
+                  c.name AS competition_name,
+                  s.name AS season_name
+                FROM "Match" m
+                JOIN "Team" ht ON ht.id = m."homeTeamId"
+                JOIN "Team" at ON at.id = m."awayTeamId"
+                JOIN "Season" s ON s.id = m."seasonId"
+                JOIN "Competition" c ON c.id = s."competitionId"
+                WHERE m.id::text = ANY(:ids)
                 """
             ),
             {"ids": match_ids},

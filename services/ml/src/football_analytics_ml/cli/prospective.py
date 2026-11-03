@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     predict.add_argument("--allow-early", action="store_true")
     predict.add_argument("--allow-late", action="store_true")
     predict.add_argument("--lead-hours", default="")
+    predict.add_argument("--policy", default="")
     evaluate = sub.add_parser("evaluate")
     evaluate.add_argument("--deployment", default=str(ROOT / "services" / "ml" / "artifacts" / "prospective"))
     evaluate.add_argument("--policy", default="lead-24h")
@@ -49,6 +51,26 @@ def main(argv: list[str] | None = None) -> int:
     schedule.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
     schedule.add_argument("--once", action="store_true")
     schedule.add_argument("--execute-sync", action="store_true")
+    audit = sub.add_parser("audit")
+    audit.add_argument("--policy", default="lead-24h")
+    compare = sub.add_parser("compare")
+    compare.add_argument("--policy", default="lead-24h")
+    distribution = sub.add_parser("distribution")
+    distribution.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    distribution.add_argument("--policy", default="lead-24h")
+    workflow = sub.add_parser("workflow")
+    workflow.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    workflow.add_argument("--execute", action="store_true")
+    workflow.add_argument("--include-sync", action="store_true")
+    health = sub.add_parser("health")
+    health.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    health.add_argument("--policy", default="lead-24h")
+    daily = sub.add_parser("daily")
+    daily.add_argument("--mode", choices=("check", "execute"), required=True)
+    daily.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    refit = sub.add_parser("refit")
+    refit.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    refit.add_argument("--deployment", default=str(ROOT / "services" / "ml" / "artifacts" / "prospective"))
     parsed = parser.parse_args(args)
     _load_env(ROOT / ".env")
     if parsed.command == "freeze":
@@ -63,23 +85,74 @@ def main(argv: list[str] | None = None) -> int:
         return _report(parsed.policy)
     if parsed.command == "schedule":
         return _schedule(parsed)
+    if parsed.command == "audit":
+        return _audit(parsed.policy)
+    if parsed.command == "compare":
+        return _compare(parsed.policy)
+    if parsed.command == "distribution":
+        return _distribution(parsed)
+    if parsed.command == "workflow":
+        return _workflow(parsed)
+    if parsed.command == "health":
+        return _health(parsed)
+    if parsed.command == "daily":
+        return _daily(parsed)
+    if parsed.command == "refit":
+        return _refit(parsed)
     return 2
 
 
 def _predict(parsed: object) -> int:
-    config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
-    deployment_dir = Path(parsed.deployment)  # type: ignore[attr-defined]
+    code, summary = _run_prediction(
+        config_path=Path(parsed.config),  # type: ignore[attr-defined]
+        deployment_dir=Path(parsed.deployment),  # type: ignore[attr-defined]
+        execute=bool(parsed.execute),  # type: ignore[attr-defined]
+        allow_early=bool(parsed.allow_early),  # type: ignore[attr-defined]
+        allow_late=bool(parsed.allow_late),  # type: ignore[attr-defined]
+        lead_hours_raw=str(parsed.lead_hours),  # type: ignore[attr-defined]
+        policy=str(parsed.policy),  # type: ignore[attr-defined]
+        write_report=True,
+    )
+    if code != 0:
+        print(json.dumps(summary, indent=2), file=sys.stderr)
+        return code
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def _run_prediction(
+    *,
+    config_path: Path,
+    deployment_dir: Path,
+    execute: bool,
+    allow_early: bool,
+    allow_late: bool,
+    lead_hours_raw: str,
+    policy: str,
+    write_report: bool,
+) -> tuple[int, dict[str, object]]:
+    config = _read_json(config_path)
+    if policy == "manual-daily-v1":
+        if lead_hours_raw.strip() or allow_early or allow_late:
+            return 2, {"error": "manual-daily-v1 does not accept lead-hour overrides or early or late flags."}
+        horizon = config.get("manual_daily")
+        if not isinstance(horizon, dict):
+            return 2, {"error": "manual_daily configuration is missing."}
+        leads: list[float] = []
+    elif policy:
+        return 2, {"error": f"Unknown prediction policy: {policy}"}
+    else:
+        horizon = None
+        leads = _lead_hours(lead_hours_raw, config)
     deployment = load_deployment(deployment_dir)
     version = deployment["deployment_version"]
     model_dirs = {
         "xgboost_c": deployment_dir / "xgboost_c" / version,
         "elo": deployment_dir / "elo" / version,
     }
-    leads = _lead_hours(parsed.lead_hours, config)  # type: ignore[attr-defined]
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
-        print("DATABASE_URL is not set.", file=sys.stderr)
-        return 2
+        return 2, {"error": "DATABASE_URL is not set."}
     repository = FootballRepository(create_read_only_engine(database_url))
     summary = run_batch(
         matches=repository.load_all_matches(),
@@ -89,38 +162,51 @@ def _predict(parsed: object) -> int:
         config=config,
         deployment=deployment,
         created_at=datetime.now(timezone.utc),
-        allow_early=bool(parsed.allow_early),  # type: ignore[attr-defined]
-        allow_late=bool(parsed.allow_late),  # type: ignore[attr-defined]
+        allow_early=allow_early,
+        allow_late=allow_late,
         lead_hours=leads,
-        execute=bool(parsed.execute),  # type: ignore[attr-defined]
+        execute=execute,
         database_url=database_url,
         model_dirs=model_dirs,
+        horizon=horizon if isinstance(horizon, dict) else None,
     )
-    path = _write_report("predict", _public_summary(summary))
-    print(json.dumps({**_public_summary(summary), "report": str(path)}, indent=2))
-    return 0
+    public = _public_summary(summary)
+    if write_report:
+        path = _write_report("predict", public)
+        public = {**public, "report": str(path)}
+    return 0, public
 
 
 def _evaluate(policy: str, deployment_dir: Path) -> int:
     del deployment_dir
+    code, report = _run_evaluation(policy, associate=True, report_kind="evaluation")
+    if code != 0:
+        print(report.get("error", "Evaluation failed."), file=sys.stderr)
+        return code
+    print(json.dumps(report, indent=2, default=str))
+    return 0
+
+
+def _run_evaluation(policy: str, *, associate: bool, report_kind: str | None) -> tuple[int, dict[str, object]]:
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
-        print("DATABASE_URL is not set.", file=sys.stderr)
-        return 2
+        return 2, {"error": "DATABASE_URL is not set."}
     engine = create_write_engine(database_url)
     predictions = fetch_predictions(engine)
     match_ids = sorted({str(row["match_id"]) for row in predictions})
     matches = fetch_match_states(engine, match_ids)
     repository = FootballRepository(create_read_only_engine(database_url))
     observed = result_observation_index(repository.load_match_observations())
-    for match in matches:
-        classified = _outcome_row(match, observed.get(str(match["match_id"])))
-        upsert_outcome(engine, classified)
+    if associate:
+        for match in matches:
+            classified = _outcome_row(match, observed.get(str(match["match_id"])))
+            upsert_outcome(engine, classified)
     report = build_evaluation_report(predictions, matches, policy_name=policy, observed_at=observed)
     report.pop("outcomes", None)
-    path = _write_report("evaluation", report)
-    print(json.dumps({**report, "report": str(path)}, indent=2, default=str))
-    return 0
+    if report_kind is not None:
+        path = _write_report(report_kind, report)
+        report = {**report, "report": str(path)}
+    return 0, report
 
 
 def _report(policy: str) -> int:
@@ -150,10 +236,12 @@ def _schedule(parsed: object) -> int:
                     "message": "The scheduler is off. Run the manual commands, then set scheduler_enabled to true in config/prospective.json.",
                     "manual_order": [
                         "pnpm data:current:plan",
-                        "pnpm data:current:sync -- --execute --discover",
+                        "pnpm data:current:health",
+                        "pnpm data:current:sync --execute",
                         "pnpm ml:prospective:freeze",
-                        "pnpm ml:prospective:predict -- --execute",
+                        "pnpm ml:prospective:predict --execute",
                         "pnpm ml:prospective:evaluate",
+                        "pnpm ml:prospective:compare",
                         "pnpm ml:prospective:report",
                     ],
                 },
@@ -170,6 +258,126 @@ def _schedule(parsed: object) -> int:
     if predict_code != 0:
         return predict_code
     return main(["evaluate"])
+
+
+def _daily(parsed: object) -> int:
+    from football_analytics_ml.prospective.daily import (
+        CommandOutput,
+        DailyDependencies,
+        extract_json_object,
+        missing_model_artifacts,
+        pnpm_command,
+        redact_text,
+        run_manual_daily,
+    )
+    from football_analytics_ml.prospective.monitor import build_monitoring_report
+    from football_analytics_ml.prospective.operations import append_failure
+
+    config_path = Path(parsed.config)  # type: ignore[attr-defined]
+    config = _read_json(config_path)
+    mode = str(parsed.mode)  # type: ignore[attr-defined]
+    execute = mode == "execute"
+    section = config.get("manual_daily") if isinstance(config.get("manual_daily"), dict) else {}
+    sync_config = ROOT / str(section.get("sync_config") or "config/current-season.json")
+    current_season = _read_json(sync_config) if sync_config.is_file() else None
+    reports = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
+    secret = os.environ.get("FOOTYSTATS_API_KEY", "").strip().strip('"').strip("'")
+    secrets = [secret] if secret else []
+
+    def run_pnpm(script: str, *flags: str, required_key: str) -> CommandOutput:
+        command = pnpm_command(script, *flags)
+        completed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+        stdout = redact_text(completed.stdout, secrets)
+        stderr = redact_text(completed.stderr, secrets)
+        payload = extract_json_object(stdout, required_key)
+        error = None if completed.returncode == 0 else (stderr.strip() or stdout.strip() or f"{script} exited {completed.returncode}")
+        return CommandOutput(completed.returncode, payload, None if error is None else error[-2000:])
+
+    def health() -> CommandOutput:
+        output = run_pnpm("data:current:health", required_key="report")
+        if output.code != 0 or output.payload is None:
+            return output
+        report_path = output.payload.get("report")
+        if not isinstance(report_path, str):
+            return CommandOutput(1, None, "Ingestion health did not name a report file.")
+        try:
+            payload = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            return CommandOutput(1, None, str(error))
+        if not isinstance(payload, dict):
+            return CommandOutput(1, None, "Ingestion health report was not an object.")
+        return CommandOutput(0, payload, None)
+
+    def predict(store: bool) -> dict[str, object]:
+        code, summary = _run_prediction(
+            config_path=config_path,
+            deployment_dir=ROOT / "services" / "ml" / "artifacts" / "prospective",
+            execute=store,
+            allow_early=False,
+            allow_late=False,
+            lead_hours_raw="",
+            policy="manual-daily-v1",
+            write_report=store,
+        )
+        if code != 0:
+            raise RuntimeError(str(summary.get("error") or "Prediction generation failed."))
+        return summary
+
+    def evaluate(store: bool) -> dict[str, object]:
+        code, report = _run_evaluation(
+            "manual-daily-v1",
+            associate=store,
+            report_kind="daily-evaluation" if store else None,
+        )
+        if code != 0:
+            raise RuntimeError(str(report.get("error") or "Evaluation failed."))
+        return report
+
+    def monitor(store: bool) -> dict[str, object]:
+        if not store:
+            return {"written": False, "policy_name": "manual-daily-v1"}
+        database_url = os.environ.get("DATABASE_URL")
+        predictions: list[dict[str, object]] = []
+        evaluation = None
+        if database_url:
+            engine = create_write_engine(database_url)
+            predictions = [
+                row for row in fetch_predictions(engine) if str(row.get("policy_name")) == "manual-daily-v1"
+            ]
+            matches = fetch_match_states(engine, sorted({str(row["match_id"]) for row in predictions}))
+            evaluation = build_evaluation_report(predictions, matches, policy_name="manual-daily-v1")
+            evaluation.pop("outcomes", None)
+        monitoring = build_monitoring_report(predictions, evaluation, reference=_reference_frame())
+        monitoring["prediction_policy"] = "manual-daily-v1"
+        monitoring["automatic_tuning"] = False
+        path = _write_report("daily-monitoring", monitoring)
+        return {"written": True, "report": str(path), "policy_name": "manual-daily-v1"}
+
+    result = run_manual_daily(
+        config=config,
+        current_season=current_season,
+        execute=execute,
+        env=os.environ,
+        now=datetime.now(timezone.utc),
+        dependencies=DailyDependencies(
+            plan=lambda: run_pnpm("data:current:plan", required_key="competitions"),
+            sync=lambda: run_pnpm("data:current:sync", "--execute", required_key="reports"),
+            health=health,
+            predict=predict,
+            evaluate=evaluate,
+            monitor=monitor,
+            on_failure=lambda event: append_failure(reports, {"kind": "manual_daily", **event}),
+        ),
+        lock_path=reports / ".daily.lock",
+        workflow_lock_path=reports / ".workflow.lock",
+        artifacts_missing=missing_model_artifacts(ROOT, str(config.get("deployment_version") or "")),
+        secret_values=secrets,
+    )
+    summary = dict(result.summary)
+    path = _write_report("daily-run" if execute else "daily-check", summary)
+    summary["report"] = str(path)
+    print(json.dumps(summary, indent=2, default=str))
+    return result.exit_code
 
 
 def _outcome_row(match: dict[str, object], observed_at: datetime | None) -> dict[str, object]:
@@ -202,6 +410,369 @@ def _public_summary(summary: dict[str, object]) -> dict[str, object]:
     public.pop("dry_run_rows", None)
     public["preview_rows"] = len(summary.get("dry_run_rows", []))  # type: ignore[arg-type]
     return public
+
+
+def _audit(policy: str) -> int:
+    predictions, matches = _ledger(policy)
+    from football_analytics_ml.prospective.audit import build_match_audit, write_audit
+
+    audit = build_match_audit(predictions, matches, policy_name=policy)
+    directory = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
+    json_path, markdown_path = write_audit(audit, directory)
+    print(json.dumps({"fixtures": audit["fixture_count"], "issues": audit["issues"], "json": str(json_path), "markdown": str(markdown_path)}, indent=2))
+    return 1 if audit["issues"] else 0
+
+
+def _compare(policy: str) -> int:
+    predictions, matches = _ledger(policy)
+    report = build_evaluation_report(predictions, matches, policy_name=policy)
+    report.pop("outcomes", None)
+    directory = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
+    directory.mkdir(parents=True, exist_ok=True)
+    json_path = directory / "per-match-evaluation.json"
+    json_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
+    csv_path = directory / "per-match-evaluation.csv"
+    parquet_path = directory / "per-match-evaluation.parquet"
+    _write_comparison_table(report.get("per_match", []), csv_path, parquet_path)
+    print(json.dumps({"matches": len(report.get("per_match", [])), "json": str(json_path), "csv": str(csv_path), "parquet": str(parquet_path)}, indent=2))
+    return 0
+
+
+def _distribution(parsed: object) -> int:
+    import pandas as pd
+
+    from football_analytics_ml.prospective.distribution import compare_to_reference, reference_from_frame, write_reference
+    from football_analytics_ml.prospective.schema import variant_c_columns
+    from football_analytics_ml.prospective.store import fetch_feature_snapshots
+
+    config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
+    source = ROOT / "services" / "ml" / "data" / "processed" / "cross-competition" / "variant_c_full_context.parquet"
+    metadata_path = source.parent / "dataset_metadata.json"
+    if not source.is_file():
+        print("Cross-competition variant C parquet is not available. No reference was invented.", file=sys.stderr)
+        return 2
+    frame = pd.read_parquet(source)
+    fingerprint = None
+    if metadata_path.is_file():
+        fingerprint = json.loads(metadata_path.read_text(encoding="utf-8")).get("fingerprint")
+    features = variant_c_columns()
+    numeric = [name for name in features if name in frame.columns and pd.api.types.is_numeric_dtype(frame[name])]
+    deployment_root = ROOT / "services" / "ml" / "artifacts" / "prospective"
+    references = {}
+    for name, seasons in (
+        ("xgboost_c", list(config["xgboost_c"]["training_period"])),
+        ("elo", list(config["elo"]["refit_seasons"])),
+    ):
+        reference = reference_from_frame(
+            frame,
+            seasons=seasons,
+            features=numeric,
+            model_name=name,
+            model_version=str(config["deployment_version"]),
+            dataset_fingerprint=None if fingerprint is None else str(fingerprint),
+        )
+        path = deployment_root / name / str(config["deployment_version"]) / "feature_reference.json"
+        write_reference(reference, path)
+        references[name] = reference
+    snapshots: list[dict[str, object]] = []
+    database_url = os.environ.get("DATABASE_URL")
+    if database_url:
+        snapshots = fetch_feature_snapshots(create_write_engine(database_url), policy_name=str(parsed.policy))  # type: ignore[attr-defined]
+    comparison = compare_to_reference(references["xgboost_c"], snapshots, min_current_rows=int(config.get("min_drift_sample", 30)))
+    payload = {
+        "kind": "feature_distribution",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "model_versions": {"xgboost_c": config["deployment_version"], "elo": config["deployment_version"]},
+        "dataset_fingerprint": fingerprint,
+        "prediction_policy": parsed.policy,  # type: ignore[attr-defined]
+        "xgboost_reference_rows": references["xgboost_c"]["reference_rows"],
+        "xgboost_training_seasons": references["xgboost_c"]["training_seasons"],
+        "elo_reference_rows": references["elo"]["reference_rows"],
+        "elo_training_seasons": references["elo"]["training_seasons"],
+        "excluded_from_reference": references["xgboost_c"]["excluded_seasons_present_in_source"],
+        "comparison": {key: value for key, value in comparison.items() if key != "features"},
+        "flagged_for_investigation": comparison["investigate"][:25],
+        "warnings": [comparison["reason"]],
+        "failures": [],
+    }
+    path = _write_report("feature-distribution", payload)
+    stable = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports" / "feature-distribution.json"
+    stable.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    print(json.dumps({"report": str(stable), "sample": comparison["sample_size"], "insufficient_sample": comparison["insufficient_sample"]}, indent=2))
+    return 0
+
+
+def _workflow(parsed: object) -> int:
+    from football_analytics_ml.prospective.operations import build_workflow_plan, workflow_lock, write_json
+    from football_analytics_ml.prospective.store import fetch_operational_fixtures
+
+    config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
+    now = datetime.now(timezone.utc)
+    lock_path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports" / ".workflow.lock"
+    with workflow_lock(lock_path) as acquired:
+        if not acquired:
+            print(json.dumps({"status": "overlap", "message": "Another workflow holds the lock."}, indent=2))
+            return 1
+        latest_fetch = None
+        scan = {"counts": {}, "attention": []}
+        database_url = os.environ.get("DATABASE_URL")
+        if database_url:
+            engine = create_write_engine(database_url)
+            fixtures, latest_fetch = fetch_operational_fixtures(
+                engine,
+                season_name=str(config["season"]),
+                leagues=[item["name"] for item in _league_config(config)],
+                policy_name="lead-24h",
+            )
+            instant = [row for row in fixtures if row.get("kickoff_precision") == "INSTANT" and isinstance(row.get("kickoff"), datetime)]
+            from football_analytics_ml.prospective.operations import scan_fixtures
+
+            scan = scan_fixtures(instant, now=now, early_window_hours=float(config["early_window_hours"]))
+        plan = build_workflow_plan(
+            config=config,
+            now=now,
+            latest_fetch=latest_fetch,
+            fixture_scan=scan,
+            execute=bool(parsed.execute),  # type: ignore[attr-defined]
+            include_sync=bool(parsed.include_sync),  # type: ignore[attr-defined]
+        )
+        path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports" / "workflow-plan.json"
+        write_json(path, plan)
+        if not parsed.execute:  # type: ignore[attr-defined]
+            print(json.dumps({**plan, "report": str(path)}, indent=2, default=str))
+            return 0
+        if plan["blocked_reasons"] or parsed.include_sync:  # type: ignore[attr-defined]
+            from football_analytics_ml.prospective.operations import append_failure
+
+            reasons = list(plan["blocked_reasons"])
+            if parsed.include_sync:  # type: ignore[attr-defined]
+                reasons.append("Run pnpm data:current:sync --execute separately. This workflow does not call FootyStats.")
+            append_failure(path.parent, {"kind": "workflow_blocked", "reasons": reasons})
+            print(json.dumps({**plan, "blocked_reasons": reasons}, indent=2, default=str))
+            return 1
+        predict_code = main(["predict", "--execute", "--config", str(parsed.config)])  # type: ignore[attr-defined]
+        if predict_code != 0:
+            return predict_code
+        evaluate_code = main(["evaluate"])
+        if evaluate_code != 0:
+            return evaluate_code
+        return main(["report"])
+
+
+def _health(parsed: object) -> int:
+    from football_analytics_ml.prospective.operations import (
+        append_failure,
+        read_failures,
+        scan_fixtures,
+        scheduler_health,
+        workflow_lock,
+        write_json,
+    )
+    from football_analytics_ml.prospective.store import fetch_operational_fixtures, fetch_predictions
+
+    config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
+    now = datetime.now(timezone.utc)
+    directory = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
+    database_url = os.environ.get("DATABASE_URL")
+    predictions: list[dict[str, object]] = []
+    scan = {"counts": {}, "attention": []}
+    latest_fetch = None
+    if database_url:
+        engine = create_write_engine(database_url)
+        predictions = fetch_predictions(engine)
+        fixtures, latest_fetch = fetch_operational_fixtures(
+            engine,
+            season_name=str(config["season"]),
+            leagues=[item["name"] for item in _league_config(config)],
+            policy_name=str(parsed.policy),  # type: ignore[attr-defined]
+        )
+        instant = [row for row in fixtures if row.get("kickoff_precision") == "INSTANT" and isinstance(row.get("kickoff"), datetime)]
+        scan = scan_fixtures(instant, now=now, policy_name=str(parsed.policy), early_window_hours=float(config["early_window_hours"]))  # type: ignore[attr-defined]
+    freshness = _freshness_report(predictions, latest_fetch, now, float(config["stale_fetch_hours"]))
+    lock_path = directory / ".workflow.lock"
+    with workflow_lock(lock_path) as acquired:
+        health = scheduler_health(
+            config=config,
+            now=now,
+            lock_held_by_other=not acquired,
+            latest_report=str(directory / "latest-monitoring.json") if (directory / "latest-monitoring.json").is_file() else None,
+            failure_count=len(read_failures(directory)),
+            fixture_scan=scan,
+        )
+    missed = {
+        "kind": "missed_predictions",
+        "generated_at": now.isoformat(),
+        "policy_name": parsed.policy,  # type: ignore[attr-defined]
+        "model_versions": {"xgboost_c": config["deployment_version"], "elo": config["deployment_version"]},
+        "counts": scan.get("counts", {}),
+        "missed": [row for row in scan.get("attention", []) if row["state"] == "MISSED"],
+        "discovered_late": [row for row in scan.get("attention", []) if row["state"] == "DISCOVERED_LATE"],
+        "warnings": ["A missed window is not backfilled with an ON_TIME label."],
+        "failures": [],
+    }
+    if missed["missed"]:
+        append_failure(directory, {"kind": "missed_prediction_window", "count": len(missed["missed"])})
+    readiness = _readiness(config, freshness, health, missed, len(predictions))
+    write_json(directory / "feature-freshness.json", freshness)
+    write_json(directory / "scheduler-health.json", health)
+    write_json(directory / "missed-predictions.json", missed)
+    write_json(directory / "production-readiness.json", readiness)
+    print(json.dumps({"freshness": str(directory / "feature-freshness.json"), "scheduler": health["status"], "missed": len(missed["missed"])}, indent=2))
+    return 0
+
+
+def _refit(parsed: object) -> int:
+    from football_analytics_ml.prospective.refit import build_refit_plan
+
+    config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
+    plan = build_refit_plan(config, deployment_dir=Path(parsed.deployment))  # type: ignore[attr-defined]
+    path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports" / "production-refit-plan.json"
+    path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"executed": False, "proposed_version": plan["proposed_version"], "report": str(path)}, indent=2))
+    return 0
+
+
+def _ledger(policy: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    del policy
+    database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        print("DATABASE_URL is not set.", file=sys.stderr)
+        raise SystemExit(2)
+    engine = create_write_engine(database_url)
+    predictions = fetch_predictions(engine)
+    matches = fetch_match_states(engine, sorted({str(row["match_id"]) for row in predictions}))
+    return predictions, matches
+
+
+def _write_comparison_table(rows: list[dict[str, object]], csv_path: Path, parquet_path: Path) -> None:
+    import csv
+
+    import pandas as pd
+
+    flat = []
+    for row in rows:
+        models = row.get("models")
+        if not isinstance(models, dict):
+            continue
+        for name, body in models.items():
+            if not isinstance(body, dict):
+                continue
+            probabilities = body.get("probabilities")
+            if not isinstance(probabilities, dict):
+                continue
+            flat.append(
+                {
+                    "match_id": row.get("match_id"),
+                    "match_name": row.get("match_name"),
+                    "league": row.get("league"),
+                    "kickoff": row.get("kickoff"),
+                    "final_score": row.get("final_score"),
+                    "actual_outcome": row.get("actual_outcome"),
+                    "model": name,
+                    "model_version": body.get("model_version"),
+                    "home_win": probabilities.get("H"),
+                    "draw": probabilities.get("D"),
+                    "away_win": probabilities.get("A"),
+                    "log_loss": body.get("log_loss"),
+                    "brier_score": body.get("brier_score"),
+                    "argmax": body.get("argmax"),
+                    "correct": body.get("correct"),
+                    "created_at": body.get("created_at"),
+                    "freshness": body.get("freshness"),
+                    "timing": body.get("timing"),
+                    "policy_name": body.get("policy_name"),
+                }
+            )
+    fieldnames = list(flat[0].keys()) if flat else ["match_id"]
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(flat)
+    pd.DataFrame(flat).to_parquet(parquet_path, index=False)
+
+
+def _freshness_report(
+    predictions: list[dict[str, object]],
+    latest_fetch: datetime | None,
+    now: datetime,
+    stale_hours: float,
+) -> dict[str, object]:
+    from collections import Counter
+
+    statuses = Counter(str(row.get("freshness_status") or "unknown") for row in predictions)
+    historical_unverified = 0
+    for row in predictions:
+        provenance = row.get("provenance")
+        if isinstance(provenance, str):
+            provenance = json.loads(provenance)
+        if isinstance(provenance, dict) and int(provenance.get("unverified_history_count") or 0) > 0:
+            historical_unverified += 1
+    age_hours = None if latest_fetch is None else (now - latest_fetch).total_seconds() / 3600
+    return {
+        "kind": "feature_freshness",
+        "generated_at": now.isoformat(),
+        "prediction_policy": "lead-24h",
+        "stored_freshness": dict(statuses),
+        "historical_provenance": {
+            "predictions_with_unverified_history": historical_unverified,
+            "meaning": "Historical rows without a publication timestamp stay UNVERIFIED. A later fetch does not become a publication time.",
+        },
+        "latest_successful_observation_fetch": None if latest_fetch is None else latest_fetch.isoformat(),
+        "latest_fetch_age_hours": age_hours,
+        "current_fixture_freshness": "STALE" if age_hours is not None and age_hours > stale_hours else ("MISSING" if latest_fetch is None else "RECENT"),
+        "recent_result_freshness": "RECENT" if age_hours is not None and age_hours <= stale_hours else "UNKNOWN",
+        "stale_fetch_hours": stale_hours,
+        "prediction_readiness": "DEGRADED" if historical_unverified else "READY",
+        "warnings": [
+            "UNVERIFIED on the stored rows is historical provenance, not a statement that the current-season fetch is missing.",
+        ],
+        "failures": [],
+    }
+
+
+def _readiness(
+    config: dict[str, object],
+    freshness: dict[str, object],
+    health: dict[str, object],
+    missed: dict[str, object],
+    prediction_count: int,
+) -> dict[str, object]:
+    return {
+        "kind": "production_readiness",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "model_versions": {"xgboost_c": config["deployment_version"], "elo": config["deployment_version"]},
+        "prediction_policy": "lead-24h",
+        "prospective_predictions": prediction_count,
+        "scheduler_enabled": bool(config.get("scheduler_enabled", False)),
+        "unattended_operation_enabled": False,
+        "freshness_status": freshness.get("prediction_readiness"),
+        "missed_windows": len(missed.get("missed", [])),  # type: ignore[arg-type]
+        "scheduler_status": health.get("status"),
+        "protected_artifacts": ["xgboost_c 1.0.0", "elo 1.0.0"],
+        "warnings": [
+            "Historical provenance is UNVERIFIED because publication timestamps were not recorded for older results.",
+            "A five-match sample does not establish model superiority.",
+            "Scheduling files are examples. They are not installed by this command.",
+        ],
+        "failures": [],
+    }
+
+
+def _league_config(config: dict[str, object]) -> list[dict[str, str]]:
+    raw = config.get("leagues")
+    if isinstance(raw, list) and raw:
+        return raw
+    return _default_leagues()
+
+
+def _default_leagues() -> list[dict[str, str]]:
+    return [
+        {"name": "Premier League"},
+        {"name": "La Liga"},
+        {"name": "Serie A"},
+        {"name": "Bundesliga"},
+        {"name": "Ligue 1"},
+    ]
 
 
 def _reference_frame():
