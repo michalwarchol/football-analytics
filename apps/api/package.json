@@ -26,7 +26,8 @@
     "footystats:cups:coverage": "tsx src/cli/footystats-cups.ts coverage",
     "repair:unplayed-scores": "tsx src/cli/repair-unplayed-scores.ts",
     "current:plan": "tsx src/cli/current-season.ts plan",
-    "current:sync": "tsx src/cli/current-season.ts sync"
+    "current:sync": "tsx src/cli/current-season.ts sync",
+    "current:health": "tsx src/cli/current-season.ts health"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

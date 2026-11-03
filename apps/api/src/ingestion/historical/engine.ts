@@ -59,21 +59,38 @@ export interface SeasonPageSource {
   }>;
 }
 
+export interface SeasonImportCounts {
+  providerRequests: number | null;
+  fixturesInserted: number | null;
+  fixturesUpdated: number | null;
+  finishedMatchesInPayload: number | null;
+}
+
+export interface SeasonImportResult extends SeasonImportCounts {
+  competitionName: string;
+  seasonName: string;
+  seasonExternalId: string;
+  status: "SKIPPED" | "COMPLETED" | "PARTIAL" | "FAILED";
+  message: string;
+}
+
 export interface BackfillReport {
   plan: ImportPlan;
   executed: boolean;
   stoppedReason: string | null;
-  results: Array<{
-    competitionName: string;
-    seasonName: string;
-    seasonExternalId: string;
-    status: "SKIPPED" | "COMPLETED" | "PARTIAL" | "FAILED";
-    message: string;
-  }>;
+  results: SeasonImportResult[];
 }
 
 const ESTIMATE_BASIS =
   "Each remaining season is estimated as one /league-matches request because max_per_page is at most 1000 and these league seasons are smaller than that. The provider does not publish the page count until the response arrives. If pager.max_page is greater than 1, the import fetches the remaining pages and the estimate was low. Retries are not included. Discovery uses a separate /league-list request and is not counted here.";
+
+/** A completed historical checkpoint is skipped. An ongoing season is fetched again only when refreshCompleted is set. */
+export function shouldSkipCompletedCheckpoint(
+  checkpointStatus: string | null,
+  refreshCompleted: boolean | undefined,
+): boolean {
+  return checkpointStatus === "COMPLETED" && refreshCompleted !== true;
+}
 
 export async function buildImportPlan(
   prisma: PrismaClient,
@@ -113,7 +130,7 @@ export async function buildImportPlan(
         categories,
         configFingerprint: fingerprint,
       });
-      const skip = checkpointStatus === "COMPLETED" && input.refreshCompleted !== true;
+      const skip = shouldSkipCompletedCheckpoint(checkpointStatus, input.refreshCompleted);
       seasons.push({
         competitionName: competition.name,
         competitionCountry: competition.country,
@@ -216,13 +233,14 @@ export async function runHistoricalBackfill(
       break;
     }
     if (target.skip) {
-      results.push({
-        competitionName: target.competitionName,
-        seasonName: target.seasonName,
-        seasonExternalId: target.seasonExternalId,
-        status: "SKIPPED",
-        message: "Checkpoint is already complete for this configuration.",
-      });
+      results.push(
+        seasonResult(baseFromTarget(target), "SKIPPED", "Checkpoint is already complete for this configuration.", {
+          providerRequests: 0,
+          fixturesInserted: null,
+          fixturesUpdated: null,
+          finishedMatchesInPayload: null,
+        }),
+      );
       continue;
     }
     const outcome = await importSeason(prisma, source.id, input.config, target, input.source, logger, input.signal);
@@ -276,7 +294,15 @@ async function importSeason(
         lastError: "Import interrupted before the request.",
         summary: { categories: target.categories },
       });
-      return { result: { ...base, status: "PARTIAL", message: "Import interrupted before the request." }, stop: "Import interrupted." };
+      return {
+        result: seasonResult(base, "PARTIAL", "Import interrupted before the request.", {
+          providerRequests: 0,
+          fixturesInserted: null,
+          fixturesUpdated: null,
+          finishedMatchesInPayload: null,
+        }),
+        stop: "Import interrupted.",
+      };
     }
     logger.info("Fetching FootyStats season", {
       competition: target.competitionName,
@@ -295,7 +321,12 @@ async function importSeason(
         summary: { categories: target.categories, fetchedPages: fetched.pages },
       });
       return {
-        result: { ...base, status: "PARTIAL", message: "Import interrupted before persistence." },
+        result: seasonResult(base, "PARTIAL", "Import interrupted before persistence.", {
+          providerRequests: fetched.pages,
+          fixturesInserted: null,
+          fixturesUpdated: null,
+          finishedMatchesInPayload: null,
+        }),
         stop: "Import interrupted.",
       };
     }
@@ -346,7 +377,15 @@ async function importSeason(
         recordsPersisted,
       },
     });
-    return { result: { ...base, status: decision.status, message: decision.message ?? "Season persisted." }, stop: null };
+    return {
+      result: seasonResult(base, decision.status, decision.message ?? "Season persisted.", {
+        providerRequests: fetched.pages,
+        fixturesInserted: persisted.insertedRecords,
+        fixturesUpdated: persisted.updatedRecords,
+        finishedMatchesInPayload: dataset.matches.filter((match) => match.status === "FINISHED").length,
+      }),
+      stop: null,
+    };
   } catch (error) {
     const accessLimited = error instanceof ProviderRequestError && (isAuthenticationStatus(error.status) || error.status === 402);
     const message = accessLimited
@@ -366,14 +405,30 @@ async function importSeason(
       summary: {
         categories: target.categories,
         ...(accessLimited ? { limitation: "SUBSCRIPTION_OR_ACCESS" } : {}),
+        ...(error instanceof ProviderRequestError && error.status === 429 ? { limitation: "HTTP_429" } : {}),
       },
     });
+    if (error instanceof ProviderRequestError && error.status === 429) {
+      logger.error("FootyStats returned HTTP 429. The season import stopped and can be resumed.", {
+        competition: target.competitionName,
+        season: target.seasonName,
+        status: 429,
+      });
+    }
     const stop =
       error instanceof ProviderRequestError &&
       (isAuthenticationStatus(error.status) || error.status === 429 || error.status === 402)
         ? message
         : null;
-    return { result: { ...base, status, message }, stop };
+    return {
+      result: seasonResult(base, status, message, {
+        providerRequests: null,
+        fixturesInserted: null,
+        fixturesUpdated: null,
+        finishedMatchesInPayload: null,
+      }),
+      stop,
+    };
   }
 }
 
@@ -416,6 +471,23 @@ function decideCompletion(input: {
   }
   const status = input.recordsPersisted > 0 || input.normalizedMatches > 0 ? "PARTIAL" : "FAILED";
   return { status, message: problems.join(" ") };
+}
+
+function baseFromTarget(target: ImportTarget): Pick<SeasonImportResult, "competitionName" | "seasonName" | "seasonExternalId"> {
+  return {
+    competitionName: target.competitionName,
+    seasonName: target.seasonName,
+    seasonExternalId: target.seasonExternalId,
+  };
+}
+
+function seasonResult(
+  base: Pick<SeasonImportResult, "competitionName" | "seasonName" | "seasonExternalId">,
+  status: SeasonImportResult["status"],
+  message: string,
+  counts: SeasonImportCounts,
+): SeasonImportResult {
+  return { ...base, status, message, ...counts };
 }
 
 async function finishAll(

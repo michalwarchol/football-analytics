@@ -92,6 +92,57 @@ def authentic_created_at(requested: datetime | None, now: datetime, *, tolerance
     return requested
 
 
+def classify_horizon_time(
+    *,
+    kickoff: datetime,
+    created_at: datetime,
+    min_lead_hours: float,
+    max_lead_hours: float,
+    policy_name: str,
+) -> TimingDecision:
+    """Decide whether the clock falls inside a manual horizon.
+
+    The stored policy name is the horizon policy. It is not rewritten as a
+    lead-24h label. Creation time is the clock passed in, and the feature
+    cutoff is that same clock.
+    """
+    if kickoff.tzinfo is None or created_at.tzinfo is None:
+        raise ValueError("kickoff and created_at must be timezone-aware")
+    if min_lead_hours <= 0 or max_lead_hours < min_lead_hours:
+        raise ValueError("horizon bounds must satisfy 0 < min_lead_hours <= max_lead_hours")
+    if not policy_name or policy_name.startswith("lead-"):
+        raise ValueError("a horizon policy cannot use a lead-time label")
+    if created_at >= kickoff:
+        return TimingDecision("skip", "after_kickoff", None, None, None, None, None)
+    actual = (kickoff - created_at).total_seconds() / 3600
+    if actual < min_lead_hours:
+        return TimingDecision("skip", "inside_minimum_lead", None, None, None, None, actual)
+    if actual > max_lead_hours:
+        return TimingDecision("skip", "beyond_horizon", None, None, None, None, actual)
+    return TimingDecision(
+        "store",
+        "within_horizon",
+        "ON_TIME",
+        policy_name,
+        actual,
+        created_at,
+        actual,
+    )
+
+
+def lead_time_group(hours: float) -> str | None:
+    """Bucket an actual lead time. Edges belong to the later group, and 48 stays inside 36–48h."""
+    if hours < 6 or hours > 48:
+        return None
+    if hours < 12:
+        return "6-12h"
+    if hours < 24:
+        return "12-24h"
+    if hours < 36:
+        return "24-36h"
+    return "36-48h"
+
+
 def _policy_name(lead_hours: float) -> str:
     if float(lead_hours).is_integer():
         return f"lead-{int(lead_hours)}h"

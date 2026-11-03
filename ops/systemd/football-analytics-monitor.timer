@@ -1,0 +1,10 @@
+[Unit]
+Description=Write prospective monitoring reports once a day
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 UTC
+Persistent=true
+Unit=football-analytics-monitor.service
+
+[Install]
+WantedBy=timers.target

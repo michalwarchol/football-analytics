@@ -1,0 +1,12 @@
+[Unit]
+Description=Football analytics prospective prediction check
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/football-analytics
+EnvironmentFile=-/opt/football-analytics/.env
+ExecStart=/usr/bin/flock -n /var/lock/football-analytics-predict.lock /usr/bin/pnpm ml:prospective:workflow --execute
+StandardOutput=append:/var/log/football-analytics/predict.log
+StandardError=append:/var/log/football-analytics/predict.log
+# This command does not call FootyStats. It refuses to store rows when the latest fetch is stale.

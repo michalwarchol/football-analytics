@@ -33,7 +33,7 @@ from football_analytics_ml.prospective.store import (
     is_duplicate_insert,
     supersede,
 )
-from football_analytics_ml.prospective.timing import TimingDecision, authentic_created_at, classify_prediction_time
+from football_analytics_ml.prospective.timing import TimingDecision, authentic_created_at, classify_horizon_time, classify_prediction_time
 
 
 def run_batch(
@@ -51,9 +51,13 @@ def run_batch(
     execute: bool,
     database_url: str | None,
     model_dirs: dict[str, Path],
+    horizon: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     created_at = authentic_created_at(created_at, datetime.now(timezone.utc)) if execute else created_at
-    league_names = {item["name"] for item in _league_entries(config)}
+    if horizon is not None and isinstance(horizon.get("target_competitions"), list):
+        league_names = {str(name) for name in horizon["target_competitions"]}
+    else:
+        league_names = {item["name"] for item in _league_entries(config)}
     league_ids = {
         match.competition_id
         for match in matches
@@ -69,6 +73,11 @@ def run_batch(
         and match.kickoff_time > created_at
     ]
     observed = result_observation_index(observation_rows)
+    current_finished_ids = {
+        match.match_id
+        for match in matches
+        if match.season_name == config["season"] and match.status == "FINISHED"
+    }
     summary: dict[str, Any] = {
         "execute": execute,
         "created_at": created_at.isoformat(),
@@ -79,6 +88,8 @@ def run_batch(
         "duplicates": 0,
         "superseded": 0,
         "dry_run_rows": [],
+        "policy_name": None if horizon is None else str(horizon["policy_name"]),
+        "probabilities_overwritten": False,
     }
     if not league_ids:
         summary["skipped"].append({"reason": "no_current_season_leagues", "detail": "No league rows exist for the configured season."})
@@ -99,18 +110,47 @@ def run_batch(
         statistics_provider=str(config["statistics_provider"]),
     )
     required = variant_c_columns()
+    blocked_statuses = set(horizon.get("block_when_freshness") or config["block_when_freshness"]) if horizon else set(config["block_when_freshness"])
     for target in targets:
-        for lead in lead_hours:
-            decision = classify_prediction_time(
-                kickoff=target.kickoff_time,
-                created_at=created_at,
-                lead_hours=lead,
-                early_window_hours=float(config["early_window_hours"]),
-                allow_early=allow_early,
-                allow_late=allow_late,
+        if horizon is not None and target.status != "SCHEDULED":
+            summary["skipped"].append(
+                {"match_id": target.match_id, "reason": f"status_{str(target.status).lower()}", "policy_name": horizon["policy_name"]}
             )
+            continue
+        decisions = (
+            [
+                classify_horizon_time(
+                    kickoff=target.kickoff_time,
+                    created_at=created_at,
+                    min_lead_hours=float(horizon["min_lead_hours"]),
+                    max_lead_hours=float(horizon["max_lead_hours"]),
+                    policy_name=str(horizon["policy_name"]),
+                )
+            ]
+            if horizon is not None
+            else [
+                classify_prediction_time(
+                    kickoff=target.kickoff_time,
+                    created_at=created_at,
+                    lead_hours=lead,
+                    early_window_hours=float(config["early_window_hours"]),
+                    allow_early=allow_early,
+                    allow_late=allow_late,
+                )
+                for lead in lead_hours
+            ]
+        )
+        for decision in decisions:
+            lead = decision.lead_hours
             if decision.action != "store" or decision.cutoff is None or decision.policy_name is None:
-                summary["skipped"].append({"match_id": target.match_id, "lead_hours": lead, "reason": decision.reason})
+                summary["skipped"].append(
+                    {
+                        "match_id": target.match_id,
+                        "lead_hours": lead,
+                        "reason": decision.reason,
+                        "policy_name": None if horizon is None else horizon["policy_name"],
+                    }
+                )
                 continue
             try:
                 frame, provenance, freshness = _features_for_target(
@@ -125,11 +165,12 @@ def run_batch(
                     config=config,
                     cross=cross,
                     required=required,
+                    current_finished_ids=current_finished_ids,
                 )
             except (FeatureSchemaError, RuntimeError, ValueError) as error:
                 summary["failures"].append({"match_id": target.match_id, "lead_hours": lead, "error": str(error)})
                 continue
-            if freshness.blocked or freshness.status in set(config["block_when_freshness"]):
+            if freshness.blocked or freshness.status in blocked_statuses:
                 summary["skipped"].append(
                     {"match_id": target.match_id, "lead_hours": lead, "reason": freshness.status, "warnings": freshness.warnings}
                 )
@@ -177,6 +218,7 @@ def _features_for_target(
     config: dict[str, Any],
     cross: CrossCompetitionConfig,
     required: list[str],
+    current_finished_ids: set[str],
 ) -> tuple[pd.DataFrame, dict[str, Any], Any]:
     filtered, unverified, excluded = filter_sources_for_cutoff(
         matches, observed, target_id=target.match_id, cutoff=cutoff
@@ -202,7 +244,8 @@ def _features_for_target(
         for item in observation_rows
         if str(item.get("match_id")) == target.match_id and isinstance(item.get("fetched_at"), datetime)
     ]
-    latest_fetch = max(target_fetches) if target_fetches else None
+    known_target_fetches = [item for item in target_fetches if item <= created_at]
+    latest_fetch = max(known_target_fetches) if known_target_fetches else (max(target_fetches) if target_fetches else None)
     unknown_publication = any(
         str(item.get("match_id")) in set(unverified) or (
             str(item.get("match_id")) != target.match_id
@@ -212,6 +255,14 @@ def _features_for_target(
         )
         for item in observation_rows
     )
+    recent_fetches = [
+        item["fetched_at"]
+        for item in observation_rows
+        if str(item.get("match_id")) in current_finished_ids and isinstance(item.get("fetched_at"), datetime)
+    ]
+    known_fetches = [item for item in recent_fetches if item <= created_at]
+    recent_fetch = max(known_fetches) if known_fetches else (max(recent_fetches) if recent_fetches else None)
+    null_features = sum(1 for column in required if _empty_feature(row.get(column)))
     freshness = assess_freshness(
         kickoff_precision=target.kickoff_precision,
         unverified_history=bool(unverified),
@@ -222,6 +273,9 @@ def _features_for_target(
         created_at=created_at,
         stale_fetch_hours=float(config["stale_fetch_hours"]),
         block_on_unverified_history=bool(config["block_on_unverified_history"]),
+        latest_recent_result_fetch=recent_fetch if isinstance(recent_fetch, datetime) else None,
+        null_feature_count=null_features,
+        block_on_post_cutoff_observation=bool(config.get("block_on_post_cutoff_observation", False)),
     )
     history_ids = sorted(
         match.match_id for match in filtered if match.match_id != target.match_id and match.status == "FINISHED"
@@ -236,6 +290,11 @@ def _features_for_target(
         "parity_version": PARITY_VERSION,
         "justified_feature_differences": list(JUSTIFIED_FEATURE_DIFFERENCES),
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "historical_provenance": freshness.historical_provenance,
+        "current_fixture_freshness": freshness.current_fixture_freshness,
+        "recent_result_freshness": freshness.recent_result_freshness,
+        "feature_coverage": freshness.feature_coverage,
+        "prediction_readiness": freshness.prediction_readiness,
     }
     return frame, provenance, freshness
 
@@ -283,7 +342,17 @@ def _record(
         "snapshot": json.dumps(snapshot),
         "provenance": json.dumps(provenance),
         "freshness": freshness_status,
-        "freshness_detail": json.dumps({"warnings": warnings, "policy_reason": decision.reason}),
+        "freshness_detail": json.dumps(
+            {
+                "warnings": warnings,
+                "policy_reason": decision.reason,
+                "historical_provenance": provenance.get("historical_provenance"),
+                "current_fixture_freshness": provenance.get("current_fixture_freshness"),
+                "recent_result_freshness": provenance.get("recent_result_freshness"),
+                "feature_coverage": provenance.get("feature_coverage"),
+                "prediction_readiness": provenance.get("prediction_readiness"),
+            }
+        ),
         "timing": decision.timing,
         "home": home,
         "draw": draw,
@@ -335,6 +404,15 @@ def _league_entries(config: dict[str, Any]) -> list[dict[str, str]]:
         {"name": "Bundesliga"},
         {"name": "Ligue 1"},
     ]
+
+
+def _empty_feature(value: object) -> bool:
+    if value is None:
+        return True
+    try:
+        return bool(pd.isna(value))
+    except TypeError:
+        return False
 
 
 def _empty_sample(value: object) -> bool:

@@ -10,7 +10,7 @@ The historical training path and the prospective path both call `build_feature_c
 
 ```bash
 pnpm data:current:plan
-pnpm data:current:sync -- --execute --discover
+pnpm data:current:sync --execute --discover
 ```
 
 `--discover` is allowed only together with `--execute`, because league-list is a provider call. It writes `data/footystats/current-season-discovery.json` and `data/footystats/current-cup-discovery.json`. Those files are separate from the historical manifests. Sync then downloads only competitions whose 2026/2027 season is `AVAILABLE`. A completed checkpoint is refreshed, because kickoff, status, and scores change during the season. The client keeps the configured interval, timeout, and retry limit. A provider refusal is stored on the checkpoint and does not become a fixture.
@@ -50,8 +50,8 @@ The default policy is 24 hours before kickoff, with a 3-hour early window, so a 
 ```bash
 pnpm ml:prospective:freeze
 pnpm ml:prospective:predict
-pnpm ml:prospective:predict -- --execute
-pnpm ml:prospective:predict -- --execute --lead-hours 24,6,1
+pnpm ml:prospective:predict --execute
+pnpm ml:prospective:predict --execute --lead-hours 24,6,1
 pnpm ml:prospective:evaluate
 pnpm ml:prospective:report
 pnpm ml:prospective:schedule

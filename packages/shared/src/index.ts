@@ -174,21 +174,52 @@ export interface UpcomingFixture {
 export interface PredictionSummary {
   id: string;
   origin: "PROSPECTIVE";
+  matchId: string;
+  competitionName: string;
+  homeTeamName: string;
+  awayTeamName: string;
+  matchStatus: MatchStatus;
   modelName: string;
   modelVersion: string;
   policyName: string;
   timing: PredictionTiming;
   recordStatus: PredictionRecordStatus;
   freshnessStatus: FreshnessStatus;
+  predictionReadiness: "READY" | "DEGRADED" | "BLOCKED";
   createdAt: string;
   predictionCutoff: string;
   scheduledKickoffTime: string;
+  actualLeadHours: number;
   homeWinProbability: number;
   drawProbability: number;
   awayWinProbability: number;
   actualResult: { homeGoals: number; awayGoals: number } | null;
+  actualOutcome: "H" | "D" | "A" | null;
   resultStatus: MatchStatus | null;
   evaluationEligible: boolean | null;
+}
+
+export interface FixtureModelComparison {
+  modelName: string;
+  modelVersion: string;
+  logLoss: number | null;
+  brierScore: number | null;
+  argmax: "H" | "D" | "A" | null;
+  correct: boolean | null;
+}
+
+export interface PredictionFixtureGroup {
+  matchId: string;
+  competitionName: string;
+  homeTeamName: string;
+  awayTeamName: string;
+  kickoffTime: string;
+  matchStatus: MatchStatus;
+  actualResult: { homeGoals: number; awayGoals: number } | null;
+  actualOutcome: "H" | "D" | "A" | null;
+  pending: boolean;
+  predictions: PredictionSummary[];
+  comparison: FixtureModelComparison[];
 }
 
 export interface DeployedModelSummary {
@@ -217,6 +248,11 @@ export interface ProspectiveEvaluationSummary {
     accuracy: number | null;
   }>;
   comparisonMatches: number;
+  unverifiedPredictions: number;
+  stalePredictions: number;
+  missedWindows: number;
+  discoveredLate: number;
+  openWindows: number;
   superiorityEstablished: false;
   statement: string;
 }

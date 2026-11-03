@@ -7,10 +7,56 @@
   "early_window_hours": 3,
   "result_availability_delay_hours": 3,
   "statistics_provider": "footystats",
+  "leagues": [
+    { "name": "Premier League" },
+    { "name": "La Liga" },
+    { "name": "Serie A" },
+    { "name": "Bundesliga" },
+    { "name": "Ligue 1" }
+  ],
   "block_on_unverified_history": false,
+  "block_on_post_cutoff_observation": false,
   "block_when_freshness": ["BLOCKED"],
   "stale_fetch_hours": 48,
+  "min_drift_sample": 30,
+  "refit_version": "1.1.0",
   "scheduler_enabled": false,
+  "allow_provider_sync_from_workflow": false,
+  "manual_daily": {
+    "policy_name": "manual-daily-v1",
+    "min_lead_hours": 6,
+    "max_lead_hours": 48,
+    "lead_time_groups": [
+      { "name": "6-12h", "min_hours": 6, "max_hours": 12 },
+      { "name": "12-24h", "min_hours": 12, "max_hours": 24 },
+      { "name": "24-36h", "min_hours": 24, "max_hours": 36 },
+      { "name": "36-48h", "min_hours": 36, "max_hours": 48 }
+    ],
+    "target_competitions": [
+      "Premier League",
+      "La Liga",
+      "Serie A",
+      "Bundesliga",
+      "Ligue 1"
+    ],
+    "sync_config": "config/current-season.json",
+    "stale_fetch_hours": 48,
+    "require_successful_sync": true,
+    "block_when_freshness": ["BLOCKED", "STALE"],
+    "model_versions": {
+      "xgboost_c": "1.0.0",
+      "elo": "1.0.0"
+    },
+    "logging": {
+      "format": "json",
+      "redact_credentials": true
+    },
+    "duplicate_prevention": {
+      "key": ["match_id", "model_version", "policy_name", "scheduled_kickoff"],
+      "overwrite_probabilities": false
+    },
+    "timestamp_tolerance_seconds": 120
+  },
   "feature_parity_version": "1.0.0",
   "justified_feature_differences": [],
   "xgboost_c": {

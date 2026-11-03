@@ -228,6 +228,9 @@ export class FootyStatsClient {
             signal: AbortSignal.timeout(this.timeoutMs),
           });
           if (response.status === 429 || response.status >= 500) {
+            if (response.status === 429) {
+              this.logger?.info("FootyStats returned HTTP 429", { attempt, retry: attempt < this.maxRetries });
+            }
             const body = redactSecrets(await safeText(response));
             lastError = new ProviderRequestError(
               `FootyStats temporary failure (${response.status}): ${body.slice(0, 300)}`,

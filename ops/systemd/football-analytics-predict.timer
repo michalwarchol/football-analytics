@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the 24-hour prediction window every 30 minutes
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=30min
+Persistent=true
+Unit=football-analytics-predict.service
+
+[Install]
+WantedBy=timers.target

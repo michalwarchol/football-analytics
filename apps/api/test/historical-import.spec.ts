@@ -217,11 +217,15 @@ describe("historical backfill", () => {
     const source = sourceFrom({ "1625": [sampleMatch()], "9001": [second] });
     const first = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, logger: silent });
     expect(first.results.map((result) => result.status)).toEqual(["COMPLETED", "COMPLETED"]);
+    expect(first.results[0]?.providerRequests).toBe(1);
+    expect((first.results[0]?.fixturesInserted ?? 0) + (first.results[0]?.fixturesUpdated ?? 0)).toBe(1);
     expect(await prisma.match.count()).toBe(2);
     const callsAfterFirst = source.calls.length;
     const secondRun = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, logger: silent });
     expect(source.calls).toHaveLength(callsAfterFirst);
     expect(secondRun.results.every((result) => result.status === "SKIPPED")).toBe(true);
+    expect(secondRun.results[0]?.providerRequests).toBe(0);
+    expect(secondRun.results[0]?.fixturesInserted).toBeNull();
     expect(await prisma.match.count()).toBe(2);
     const checkpoints = await prisma.historicalImportCheckpoint.findMany();
     expect(checkpoints.every((checkpoint) => checkpoint.status === "COMPLETED")).toBe(true);

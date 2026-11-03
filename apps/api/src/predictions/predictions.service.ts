@@ -2,14 +2,26 @@ import { Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@football-analytics/database";
 import type {
   DeployedModelSummary,
+  FixtureModelComparison,
   Page,
+  PredictionFixtureGroup,
   PredictionSummary,
   ProspectiveEvaluationSummary,
   UpcomingFixture,
 } from "@football-analytics/shared";
 import { toNumber } from "../common/map.js";
 import { PrismaService } from "../database/prisma.service.js";
+import {
+  MANUAL_DAILY_POLICY,
+  classifyManualDailyOpportunity,
+  classifyOpportunity,
+  outcomeLabel,
+  scorePrediction,
+} from "./opportunities.js";
 import type { EvaluationQueryDto, PredictionQueryDto, UpcomingQueryDto } from "./prediction-query.dto.js";
+
+const CURRENT_SEASON = "2026/2027";
+const LEAGUES = ["Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1"];
 
 const predictionInclude = {
   model: true,
@@ -47,7 +59,7 @@ export class PredictionsService {
           homeTeam: { select: { id: true, name: true } },
           awayTeam: { select: { id: true, name: true } },
           season: { include: { competition: { select: { id: true, name: true, country: true } } } },
-          prospectivePredictions: { include: { model: true, match: { include: { prospectiveOutcome: true } } } },
+          prospectivePredictions: { include: predictionInclude },
           prospectiveOutcome: true,
         },
         orderBy: { kickoffTime: "asc" },
@@ -87,6 +99,60 @@ export class PredictionsService {
     ]);
     return {
       data: rows.map(toSummary),
+      page: query.page,
+      pageSize: query.pageSize,
+      total,
+    };
+  }
+
+  async fixtures(query: PredictionQueryDto): Promise<Page<PredictionFixtureGroup>> {
+    const predictionWhere = this.where(query);
+    const displayWhere: Prisma.ProspectivePredictionWhereInput = {
+      origin: "PROSPECTIVE",
+      ...(query.status ? { recordStatus: query.status } : {}),
+      ...(query.timing ? { timing: query.timing } : {}),
+      ...(query.policy ? { policyName: query.policy } : {}),
+    };
+    const matchWhere: Prisma.MatchWhereInput = { prospectivePredictions: { some: predictionWhere } };
+    const [total, matches] = await Promise.all([
+      this.prisma.db.match.count({ where: matchWhere }),
+      this.prisma.db.match.findMany({
+        where: matchWhere,
+        include: {
+          homeTeam: { select: { id: true, name: true } },
+          awayTeam: { select: { id: true, name: true } },
+          season: { include: { competition: { select: { id: true, name: true, country: true } } } },
+          prospectiveOutcome: true,
+          prospectivePredictions: { where: displayWhere, include: predictionInclude, orderBy: { createdAt: "asc" } },
+        },
+        orderBy: { kickoffTime: "desc" },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+    ]);
+    return {
+      data: matches.map((match) => {
+        const predictions = match.prospectivePredictions.map((row) => toSummary(row as PredictionRow));
+        const outcome = match.prospectiveOutcome;
+        const actual =
+          outcome?.eligible && outcome.homeGoals !== null && outcome.awayGoals !== null
+            ? { homeGoals: outcome.homeGoals, awayGoals: outcome.awayGoals }
+            : null;
+        const label = actual ? outcomeLabel(actual.homeGoals, actual.awayGoals) : null;
+        return {
+          matchId: match.id,
+          competitionName: match.season.competition.name,
+          homeTeamName: match.homeTeam.name,
+          awayTeamName: match.awayTeam.name,
+          kickoffTime: match.kickoffTime.toISOString(),
+          matchStatus: match.status,
+          actualResult: actual,
+          actualOutcome: label,
+          pending: actual === null,
+          predictions,
+          comparison: label ? comparisonFor(predictions, label) : [],
+        };
+      }),
       page: query.page,
       pageSize: query.pageSize,
       total,
@@ -143,6 +209,9 @@ export class PredictionsService {
         comparisonIds.add(matchId);
       }
     }
+    const opportunities = await this.opportunityCounts(policyName);
+    const unverifiedPredictions = rows.filter((row) => row.freshnessStatus === "UNVERIFIED").length;
+    const stalePredictions = rows.filter((row) => row.freshnessStatus === "STALE").length;
     return {
       kind: "prospective",
       policyName,
@@ -158,9 +227,61 @@ export class PredictionsService {
         accuracy: accuracy(modelRows),
       })),
       comparisonMatches: comparisonIds.size,
+      unverifiedPredictions,
+      stalePredictions,
+      missedWindows: opportunities.MISSED,
+      discoveredLate: opportunities.DISCOVERED_LATE,
+      openWindows: opportunities.WINDOW_OPEN,
       superiorityEstablished: false,
       statement: "Stored prospective probabilities are not guaranteed outcomes, and this sample does not establish model superiority.",
     };
+  }
+
+  private async opportunityCounts(policyName: string): Promise<Record<"MISSED" | "DISCOVERED_LATE" | "WINDOW_OPEN", number>> {
+    const matches = await this.prisma.db.match.findMany({
+      where: {
+        kickoffPrecision: "INSTANT",
+        season: { name: CURRENT_SEASON, competition: { name: { in: LEAGUES } } },
+      },
+      select: {
+        kickoffTime: true,
+        status: true,
+        observations: { select: { firstObservedAt: true }, orderBy: { firstObservedAt: "asc" }, take: 1 },
+        prospectivePredictions: {
+          where: { policyName, timing: "ON_TIME" },
+          select: { policyName: true, timing: true, scheduledKickoffTime: true },
+        },
+      },
+    });
+    const counts = { MISSED: 0, DISCOVERED_LATE: 0, WINDOW_OPEN: 0 };
+    const now = new Date();
+    for (const match of matches) {
+      const observedAt = match.observations[0]?.firstObservedAt ?? null;
+      const state =
+        policyName === MANUAL_DAILY_POLICY
+          ? classifyManualDailyOpportunity({
+              kickoff: match.kickoffTime,
+              now,
+              firstObservedAt: observedAt,
+              status: match.status,
+              predictions: match.prospectivePredictions,
+              policyName,
+            })
+          : classifyOpportunity({
+              kickoff: match.kickoffTime,
+              now,
+              firstObservedAt: observedAt,
+              status: match.status,
+              predictions: match.prospectivePredictions,
+              policyName,
+            });
+      if (state === "MISSED" || state === "DISCOVERED_LATE") {
+        counts[state] += 1;
+      } else if (state === "WINDOW_OPEN" || state === "ELIGIBLE") {
+        counts.WINDOW_OPEN += 1;
+      }
+    }
+    return counts;
   }
 
   private where(query: PredictionQueryDto): Prisma.ProspectivePredictionWhereInput {
@@ -188,28 +309,54 @@ function toSummary(row: PredictionRow): PredictionSummary {
   const home = toNumber(row.homeWinProbability);
   const draw = toNumber(row.drawProbability);
   const away = toNumber(row.awayWinProbability);
+  const actual =
+    outcome?.eligible && outcome.homeGoals !== null && outcome.awayGoals !== null
+      ? { homeGoals: outcome.homeGoals, awayGoals: outcome.awayGoals }
+      : null;
   return {
     id: row.id,
     origin: "PROSPECTIVE",
+    matchId: row.matchId,
+    competitionName: row.match.season.competition.name,
+    homeTeamName: row.match.homeTeam.name,
+    awayTeamName: row.match.awayTeam.name,
+    matchStatus: row.match.status,
     modelName: row.model.name,
     modelVersion: row.model.version,
     policyName: row.policyName,
     timing: row.timing,
     recordStatus: row.recordStatus,
     freshnessStatus: row.freshnessStatus,
+    predictionReadiness: row.freshnessStatus === "BLOCKED" ? "BLOCKED" : row.freshnessStatus === "FRESH" ? "READY" : "DEGRADED",
     createdAt: row.createdAt.toISOString(),
     predictionCutoff: row.predictionCutoff.toISOString(),
     scheduledKickoffTime: row.scheduledKickoffTime.toISOString(),
+    actualLeadHours: toNumber(row.actualLeadHours) ?? 0,
     homeWinProbability: home ?? 0,
     drawProbability: draw ?? 0,
     awayWinProbability: away ?? 0,
-    actualResult:
-      outcome?.eligible && outcome.homeGoals !== null && outcome.awayGoals !== null
-        ? { homeGoals: outcome.homeGoals, awayGoals: outcome.awayGoals }
-        : null,
+    actualResult: actual,
+    actualOutcome: actual ? outcomeLabel(actual.homeGoals, actual.awayGoals) : null,
     resultStatus: outcome?.status ?? null,
     evaluationEligible: outcome ? outcome.eligible : null,
   };
+}
+
+function comparisonFor(predictions: PredictionSummary[], label: "H" | "D" | "A"): FixtureModelComparison[] {
+  const active = predictions.filter(
+    (row) => row.recordStatus === "ACTIVE" && row.timing === "ON_TIME" && row.policyName === "lead-24h",
+  );
+  return active.map((row) => {
+    const scored = scorePrediction([row.homeWinProbability, row.drawProbability, row.awayWinProbability], label);
+    return {
+      modelName: row.modelName,
+      modelVersion: row.modelVersion,
+      logLoss: scored.logLoss,
+      brierScore: scored.brierScore,
+      argmax: scored.argmax,
+      correct: scored.correct,
+    };
+  });
 }
 
 function observedClass(row: PredictionRow): number | null {

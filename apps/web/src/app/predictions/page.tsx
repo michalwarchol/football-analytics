@@ -6,7 +6,7 @@ import type {
   CompetitionSummary,
   DeployedModelSummary,
   Page,
-  PredictionSummary,
+  PredictionFixtureGroup,
   ProspectiveEvaluationSummary,
   UpcomingFixture,
 } from "@football-analytics/shared";
@@ -16,6 +16,12 @@ import { formatUtc } from "@/lib/format";
 
 function percent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
+}
+
+function modelLine(group: PredictionFixtureGroup, modelName: string): string {
+  const row = group.predictions.find((prediction) => prediction.modelName === modelName && prediction.recordStatus === "ACTIVE");
+  if (!row) return "—";
+  return `H ${percent(row.homeWinProbability)} · D ${percent(row.drawProbability)} · A ${percent(row.awayWinProbability)}`;
 }
 
 export default function PredictionsPage() {
@@ -41,15 +47,15 @@ export default function PredictionsPage() {
       return apiGet<Page<UpcomingFixture>>(`/api/fixtures/upcoming?${params.toString()}`);
     },
   });
-  const predictions = useQuery({
-    queryKey: ["predictions", competitionId, model, status, from, page],
+  const fixtures = useQuery({
+    queryKey: ["prediction-fixtures", competitionId, model, status, from, page],
     queryFn: () => {
       const params = new URLSearchParams({ page: String(page), pageSize: "25" });
       if (competitionId) params.set("competitionId", competitionId);
       if (model) params.set("model", model);
       if (status) params.set("status", status);
       if (from) params.set("from", new Date(from).toISOString());
-      return apiGet<Page<PredictionSummary>>(`/api/predictions?${params.toString()}`);
+      return apiGet<Page<PredictionFixtureGroup>>(`/api/predictions/fixtures?${params.toString()}`);
     },
   });
   const evaluation = useQuery({
@@ -165,51 +171,69 @@ export default function PredictionsPage() {
       </section>
       <section className="space-y-3">
         <h2 className="text-lg font-medium">Prediction ledger</h2>
-        {predictions.isPending ? <LoadingState label="Loading predictions…" /> : null}
-        {predictions.isError ? (
-          <ErrorState message={predictions.error instanceof Error ? predictions.error.message : "Predictions could not be loaded."} />
+        <p className="text-sm text-muted">
+          Each row is one fixture. XGBoost and Elo stay side by side. Superseded rows remain in the detail line and are
+          not rewritten.
+        </p>
+        {fixtures.isPending ? <LoadingState label="Loading predictions…" /> : null}
+        {fixtures.isError ? (
+          <ErrorState message={fixtures.error instanceof Error ? fixtures.error.message : "Predictions could not be loaded."} />
         ) : null}
-        {predictions.data && predictions.data.total === 0 ? (
+        {fixtures.data && fixtures.data.total === 0 ? (
           <EmptyState message="No prospective predictions are stored yet. A dry run does not write this ledger." />
         ) : null}
-        {predictions.data && predictions.data.total > 0 ? (
+        {fixtures.data && fixtures.data.total > 0 ? (
           <div className="overflow-x-auto rounded-xl border border-border">
             <table className="min-w-full text-left text-sm">
               <thead className="bg-card text-muted">
                 <tr>
-                  <th className="px-3 py-2 font-medium">Created</th>
-                  <th className="px-3 py-2 font-medium">Model</th>
-                  <th className="px-3 py-2 font-medium">Home</th>
-                  <th className="px-3 py-2 font-medium">Draw</th>
-                  <th className="px-3 py-2 font-medium">Away</th>
+                  <th className="px-3 py-2 font-medium">Match</th>
+                  <th className="px-3 py-2 font-medium">Kickoff</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                  <th className="px-3 py-2 font-medium">XGBoost</th>
+                  <th className="px-3 py-2 font-medium">Elo</th>
                   <th className="px-3 py-2 font-medium">Freshness</th>
                   <th className="px-3 py-2 font-medium">Result</th>
                 </tr>
               </thead>
               <tbody>
-                {predictions.data.data.map((prediction) => (
-                  <tr key={prediction.id} className="border-t border-border">
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      {formatUtc(prediction.createdAt, true)} UTC
-                      <span className="block text-xs text-muted">
-                        {prediction.policyName} · {prediction.timing} · {prediction.recordStatus}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2">
-                      {prediction.modelName}
-                      <span className="block text-xs text-muted">{prediction.modelVersion}</span>
-                    </td>
-                    <td className="px-3 py-2 font-mono">{percent(prediction.homeWinProbability)}</td>
-                    <td className="px-3 py-2 font-mono">{percent(prediction.drawProbability)}</td>
-                    <td className="px-3 py-2 font-mono">{percent(prediction.awayWinProbability)}</td>
-                    <td className="px-3 py-2">{prediction.freshnessStatus}</td>
-                    <td className="px-3 py-2">
-                      {prediction.actualResult
-                        ? `${prediction.actualResult.homeGoals}–${prediction.actualResult.awayGoals}`
-                        : prediction.resultStatus ?? "Pending"}
-                    </td>
-                  </tr>
-                ))}
+                {fixtures.data.data.map((fixture) => {
+                  const created = fixture.predictions[0];
+                  return (
+                    <tr key={fixture.matchId} className="border-t border-border align-top">
+                      <td className="px-3 py-2">
+                        {fixture.homeTeamName} vs {fixture.awayTeamName}
+                        <span className="block text-xs text-muted">{fixture.competitionName}</span>
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {formatUtc(fixture.kickoffTime, true)} UTC
+                        <span className="block text-xs text-muted">
+                          {created ? `${created.policyName} · ${created.actualLeadHours.toFixed(1)}h lead · ${created.timing}` : ""}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        {fixture.matchStatus}
+                        <span className="block text-xs text-muted">{fixture.pending ? "Pending outcome" : "Completed outcome"}</span>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">{modelLine(fixture, "xgboost_c")}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{modelLine(fixture, "elo")}</td>
+                      <td className="px-3 py-2">
+                        {created?.freshnessStatus ?? "—"}
+                        <span className="block text-xs text-muted">{created?.predictionReadiness}</span>
+                      </td>
+                      <td className="px-3 py-2">
+                        {fixture.actualResult
+                          ? `${fixture.actualResult.homeGoals}–${fixture.actualResult.awayGoals} (${fixture.actualOutcome})`
+                          : "Pending"}
+                        {fixture.comparison.length > 0 ? (
+                          <span className="block text-xs text-muted">
+                            {fixture.comparison.map((item) => `${item.modelName} ${item.correct ? "hit" : "miss"}`).join(" · ")}
+                          </span>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -228,9 +252,11 @@ export default function PredictionsPage() {
         {evaluation.data ? (
           <div className="mt-4 space-y-3 text-sm">
             <p>
-              Eligible predictions {evaluation.data.eligiblePredictions}. Completed matches {evaluation.data.completedMatches}.
+              Prospective predictions {evaluation.data.eligiblePredictions}. Completed matches {evaluation.data.completedMatches}.
               Pending {evaluation.data.pending}. Excluded {evaluation.data.excluded}. Identical-fixture comparison{" "}
-              {evaluation.data.comparisonMatches}.
+              {evaluation.data.comparisonMatches}. Unverified freshness {evaluation.data.unverifiedPredictions}.
+              Stale {evaluation.data.stalePredictions}. Missed windows {evaluation.data.missedWindows}. Discovered after the
+              window {evaluation.data.discoveredLate}. Open windows {evaluation.data.openWindows}.
             </p>
             {evaluation.data.perModel.length === 0 ? (
               <p className="text-muted">No completed prospective results are attached yet.</p>

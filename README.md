@@ -96,12 +96,14 @@ pnpm ml:dataset:build:cross-competition
 pnpm ml:models:train:context
 pnpm ml:models:ablation
 pnpm data:current:plan
-pnpm data:current:sync -- --execute
+pnpm data:current:sync --execute
 pnpm ml:prospective:freeze
 pnpm ml:prospective:predict
-pnpm ml:prospective:predict -- --execute
+pnpm ml:prospective:predict --execute
 pnpm ml:prospective:evaluate
 pnpm ml:prospective:report
+pnpm daily:check
+pnpm daily
 ```
 
 Cup imports stay in dry-run until `--execute` is added. League-only features are unchanged. Cross-competition features are the separate `cross_competition_v1` set.
@@ -178,7 +180,11 @@ Other commands:
 
 ## Prospective ledger
 
-`pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync -- --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run. `--execute` stores probabilities with the real clock time. The procedure, the frozen XGBoost C and Elo versions, and the monitoring reports are in [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
+`pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run of the `lead-24h` policy. `--execute` stores those probabilities with the real clock time.
+
+`pnpm daily:check` previews the separate `manual-daily-v1` horizon (kickoff 6 to 48 hours away, five domestic leagues) without a provider call and without writing probabilities. `pnpm daily` synchronizes the current season, then stores that policy only when the sync succeeded and the fetch is fresh. It does not start cron or systemd. The difference between the two policies, the summary fields, and the recovery rules are in [docs/prospective-operations.md](docs/prospective-operations.md) and [docs/prospective-monitoring.md](docs/prospective-monitoring.md).
+
+The frozen XGBoost C and Elo versions and the monitoring reports are also described in [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
 
 ## Next phases
 

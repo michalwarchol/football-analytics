@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the ongoing football season every 6 hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+Persistent=true
+Unit=football-analytics-sync.service
+
+[Install]
+WantedBy=timers.target
