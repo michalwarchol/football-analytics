@@ -234,7 +234,9 @@ def fetch_predictions(engine: Engine) -> list[dict[str, Any]]:
                   match."scoreSemantics"::text AS score_semantics,
                   match."kickoffTime" AS kickoff_time,
                   p."freshnessDetail" AS freshness_detail,
-                  p.provenance AS provenance
+                  p.provenance AS provenance,
+                  p."featureSnapshotFingerprint" AS feature_snapshot_fingerprint,
+                  p."featureSchemaVersion" AS feature_schema_version
                 FROM "ProspectivePrediction" p
                 JOIN "DeployedModel" m ON m.id = p."deployedModelId"
                 JOIN "Match" match ON match.id = p."matchId"
@@ -333,6 +335,59 @@ def fetch_operational_fixtures(
         if isinstance(fetched, datetime) and (latest is None or fetched > latest):
             latest = fetched
     return fixtures, latest
+
+
+def fetch_target_fixtures(engine: Engine, *, season_name: str, leagues: list[str], policy_name: str) -> list[dict[str, Any]]:
+    """League fixtures with the predictions already stored for one policy."""
+    with engine.connect() as connection:
+        rows = connection.execute(
+            text(
+                """
+                SELECT
+                  m.id::text AS match_id,
+                  c.name AS competition,
+                  ht.name AS home_team,
+                  at.name AS away_team,
+                  m."kickoffTime" AS kickoff,
+                  m.status::text AS status,
+                  m."kickoffPrecision"::text AS kickoff_precision
+                FROM "Match" m
+                JOIN "Team" ht ON ht.id = m."homeTeamId"
+                JOIN "Team" at ON at.id = m."awayTeamId"
+                JOIN "Season" s ON s.id = m."seasonId"
+                JOIN "Competition" c ON c.id = s."competitionId"
+                WHERE s.name = :season
+                  AND c.name = ANY(:leagues)
+                """
+            ),
+            {"season": season_name, "leagues": leagues},
+        ).mappings()
+        fixtures = [dict(row) for row in rows]
+        prediction_rows = connection.execute(
+            text(
+                """
+                SELECT
+                  p."matchId"::text AS match_id,
+                  p."policyName" AS policy_name,
+                  p.timing::text AS timing,
+                  p."scheduledKickoffTime" AS scheduled_kickoff,
+                  p."recordStatus"::text AS record_status,
+                  model.name AS model_name,
+                  model.version AS model_version
+                FROM "ProspectivePrediction" p
+                JOIN "DeployedModel" model ON model.id = p."deployedModelId"
+                WHERE p."policyName" = :policy
+                """
+            ),
+            {"policy": policy_name},
+        ).mappings()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in prediction_rows:
+        grouped.setdefault(str(row["match_id"]), []).append(dict(row))
+    for fixture in fixtures:
+        fixture["predictions"] = grouped.get(str(fixture["match_id"]), [])
+        fixture["target_league"] = True
+    return fixtures
 
 
 def fetch_match_states(engine: Engine, match_ids: list[str]) -> list[dict[str, Any]]:

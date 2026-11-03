@@ -8,6 +8,7 @@ import type {
   PredictionSummary,
   ProspectiveEvaluationSummary,
   UpcomingFixture,
+  UpcomingPredictionReport,
 } from "@football-analytics/shared";
 import { toNumber } from "../common/map.js";
 import { PrismaService } from "../database/prisma.service.js";
@@ -15,6 +16,7 @@ import {
   MANUAL_DAILY_POLICY,
   classifyManualDailyOpportunity,
   classifyOpportunity,
+  buildUpcomingOpportunities,
   outcomeLabel,
   scorePrediction,
 } from "./opportunities.js";
@@ -82,6 +84,65 @@ export class PredictionsService {
       page: query.page,
       pageSize: query.pageSize,
       total,
+    };
+  }
+
+  async upcomingOpportunities(): Promise<UpcomingPredictionReport> {
+    const now = new Date();
+    const matches = await this.prisma.db.match.findMany({
+      where: {
+        kickoffPrecision: "INSTANT",
+        season: { name: CURRENT_SEASON, competition: { name: { in: LEAGUES } } },
+        status: "SCHEDULED",
+        kickoffTime: { gt: now },
+      },
+      select: {
+        id: true,
+        kickoffTime: true,
+        kickoffPrecision: true,
+        status: true,
+        homeTeam: { select: { name: true } },
+        awayTeam: { select: { name: true } },
+        season: { select: { competition: { select: { name: true } } } },
+        prospectivePredictions: {
+          select: {
+            policyName: true,
+            timing: true,
+            recordStatus: true,
+            scheduledKickoffTime: true,
+            model: { select: { name: true, version: true } },
+          },
+        },
+      },
+      orderBy: { kickoffTime: "asc" },
+    });
+    const report = buildUpcomingOpportunities({
+      now,
+      fixtures: matches.map((match) => ({
+        matchId: match.id,
+        competition: match.season.competition.name,
+        homeTeam: match.homeTeam.name,
+        awayTeam: match.awayTeam.name,
+        kickoff: match.kickoffTime,
+        kickoffPrecision: match.kickoffPrecision,
+        status: match.status,
+        targetLeague: true,
+        predictions: match.prospectivePredictions.map((prediction) => ({
+          policyName: prediction.policyName,
+          timing: prediction.timing,
+          recordStatus: prediction.recordStatus,
+          scheduledKickoffTime: prediction.scheduledKickoffTime,
+          modelName: prediction.model.name,
+          modelVersion: prediction.model.version,
+        })),
+      })),
+    });
+    return {
+      policyName: MANUAL_DAILY_POLICY,
+      currentlyEligible: report.currentlyEligible,
+      fixtures: report.fixtures,
+      recommendation: report.recommendation,
+      scheduledAutomatically: false,
     };
   }
 
@@ -323,6 +384,7 @@ function toSummary(row: PredictionRow): PredictionSummary {
     matchStatus: row.match.status,
     modelName: row.model.name,
     modelVersion: row.model.version,
+    predictionRole: predictionRole(row),
     policyName: row.policyName,
     timing: row.timing,
     recordStatus: row.recordStatus,
@@ -343,20 +405,37 @@ function toSummary(row: PredictionRow): PredictionSummary {
 }
 
 function comparisonFor(predictions: PredictionSummary[], label: "H" | "D" | "A"): FixtureModelComparison[] {
-  const active = predictions.filter(
-    (row) => row.recordStatus === "ACTIVE" && row.timing === "ON_TIME" && row.policyName === "lead-24h",
-  );
+  const active = predictions.filter((row) => row.recordStatus === "ACTIVE" && row.timing === "ON_TIME");
   return active.map((row) => {
     const scored = scorePrediction([row.homeWinProbability, row.drawProbability, row.awayWinProbability], label);
     return {
       modelName: row.modelName,
       modelVersion: row.modelVersion,
+      predictionRole: row.predictionRole,
+      policyName: row.policyName,
       logLoss: scored.logLoss,
       brierScore: scored.brierScore,
       argmax: scored.argmax,
       correct: scored.correct,
+      createdAt: row.createdAt,
+      actualLeadHours: row.actualLeadHours,
+      freshnessStatus: row.freshnessStatus,
     };
   });
+}
+
+function predictionRole(row: PredictionRow): "PRIMARY" | "SHADOW" {
+  const provenance = row.provenance;
+  if (provenance && typeof provenance === "object" && !Array.isArray(provenance)) {
+    const role = (provenance as { prediction_role?: string }).prediction_role;
+    if (role === "SHADOW" || role === "PRIMARY") return role;
+  }
+  const detail = row.freshnessDetail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const role = (detail as { prediction_role?: string }).prediction_role;
+    if (role === "SHADOW" || role === "PRIMARY") return role;
+  }
+  return "PRIMARY";
 }
 
 function observedClass(row: PredictionRow): number | null {

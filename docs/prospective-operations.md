@@ -39,7 +39,17 @@ Execution order:
 
 The summary distinguishes `synchronization.status` from `predictions.status`. Provider failures are labeled `api_rate_limit`, `footystats_authentication`, `provider_downtime`, or `database_connection` when the message identifies them. The process exits 2 for configuration or credentials, 1 for an operational block, and 0 when the run finishes, including a run with no eligible match.
 
-Cups in `config/current-season.json` are synchronized for context. `manual-daily-v1` stores probabilities only for the five domestic leagues named in `config/prospective.json`.
+The same summary includes `upcoming_prediction_opportunities`, `next_recommended_manual_run`, and `coupe_de_france`. The upcoming section lists the next ten scheduled target-league fixtures that have an instant kickoff, with the eligibility window `kickoff - 48 hours` through `kickoff - 6 hours`. Times are UTC and Europe/Warsaw. Postponed fixtures are listed separately and are not prediction targets. A finished, cancelled, or dateless fixture is counted in `excluded_counts` instead of being shown as a target. The recommendation says when a manual `pnpm daily` is useful. It does not start a timer, and one run does not cover fixtures whose windows open later.
+
+`skipped_prediction_reasons` keeps the original codes, including `beyond_horizon`. `skipped_prediction_categories` groups those codes as too early, too close to kickoff, already predicted, invalid status, unsupported competition, missing kickoff, missing features, stale data, missing artifact, or another validation failure. A normal exclusion is not an operational error. Zero generated predictions can still be a successful run.
+
+Shadow scoring stays off. `pnpm daily --shadow` also scores `xgboost_c` `1.1.0` and `elo` `1.1.0` when those artifacts exist. The procedure is in [shadow model evaluation](shadow-model-evaluation.md). The refit that creates those artifacts is in [production model refit](production-model-refit.md).
+
+## Coupe de France
+
+The competition is in the catalog and in `config/current-season.json`. The current cup discovery manifest matches it, and historical seasons have provider ids. The 2026/2027 row is `UNAVAILABLE` because the provider response did not include a season id. No id was invented and the competition was not added to the request set. That is why a sync of the available leagues and cups can report 13 competitions while the config lists Coupe de France. Cross-competition features are unchanged. A later discovery run is required before the cup can be synchronized. Do not type in a season id by hand.
+
+Cups in `config/current-season.json` are synchronized for context when the manifest marks them available. `manual-daily-v1` stores probabilities only for the five domestic leagues named in `config/prospective.json`.
 
 ## Policies
 
@@ -56,7 +66,7 @@ Cups in `config/current-season.json` are synchronized for context. `manual-daily
 - The policy name is `manual-daily-v1`. It is not relabeled `lead-24h`.
 - Nothing is stored at or after kickoff, and the creation timestamp is not backdated.
 
-Configuration lives in `manual_daily` inside `config/prospective.json`: horizon, target competitions, the current-season sync file, freshness limit, model versions, JSON logging with credential redaction, and the duplicate key. The API request scope remains `config/current-season.json`. No new HTTP route was added. `GET /api/predictions/evaluation?policy=manual-daily-v1` reads the existing evaluation route.
+Configuration lives in `manual_daily` inside `config/prospective.json`: horizon, target competitions, the current-season sync file, freshness limit, model versions, JSON logging with credential redaction, and the duplicate key. The API request scope remains `config/current-season.json`. `GET /api/predictions/opportunities` reads the next manual windows. `GET /api/predictions/evaluation?policy=manual-daily-v1` reads the existing evaluation route.
 
 ## Workflow
 

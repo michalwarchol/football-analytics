@@ -25,6 +25,7 @@ from football_analytics_ml.prospective.schema import (
     variant_c_columns,
 )
 from football_analytics_ml.prospective.scoring import score_elo, score_xgboost
+from football_analytics_ml.prospective.skip_reasons import skip_category
 from football_analytics_ml.prospective.store import (
     create_write_engine,
     ensure_model,
@@ -52,6 +53,7 @@ def run_batch(
     database_url: str | None,
     model_dirs: dict[str, Path],
     horizon: dict[str, Any] | None = None,
+    shadow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     created_at = authentic_created_at(created_at, datetime.now(timezone.utc)) if execute else created_at
     if horizon is not None and isinstance(horizon.get("target_competitions"), list):
@@ -90,10 +92,12 @@ def run_batch(
         "dry_run_rows": [],
         "policy_name": None if horizon is None else str(horizon["policy_name"]),
         "probabilities_overwritten": False,
+        "shadow_enabled": shadow is not None,
     }
     if not league_ids:
-        summary["skipped"].append({"reason": "no_current_season_leagues", "detail": "No league rows exist for the configured season."})
+        _skip(summary, reason="no_current_season_leagues", detail="No league rows exist for the configured season.")
         return summary
+    jobs = _model_jobs(deployment, model_dirs, shadow)
     model_ids: dict[str, str] = {}
     engine = None
     if execute:
@@ -101,8 +105,8 @@ def run_batch(
             raise RuntimeError("DATABASE_URL is required to store predictions")
         engine = create_write_engine(database_url)
         frozen_at = datetime.fromisoformat(str(deployment["frozen_at"]))
-        for name in ("xgboost_c", "elo"):
-            model_ids[name] = ensure_model(engine, deployment["models"][name], frozen_at=frozen_at)
+        for role, name, _directory, spec in jobs:
+            model_ids[f"{role}:{name}"] = ensure_model(engine, spec, frozen_at=frozen_at)
     cross = CrossCompetitionConfig(
         target_competition_ids=frozenset(league_ids),
         cutoff_hours=float(config["default_lead_hours"]),
@@ -113,8 +117,11 @@ def run_batch(
     blocked_statuses = set(horizon.get("block_when_freshness") or config["block_when_freshness"]) if horizon else set(config["block_when_freshness"])
     for target in targets:
         if horizon is not None and target.status != "SCHEDULED":
-            summary["skipped"].append(
-                {"match_id": target.match_id, "reason": f"status_{str(target.status).lower()}", "policy_name": horizon["policy_name"]}
+            _skip(
+                summary,
+                match_id=target.match_id,
+                reason=f"status_{str(target.status).lower()}",
+                policy_name=horizon["policy_name"],
             )
             continue
         decisions = (
@@ -143,13 +150,12 @@ def run_batch(
         for decision in decisions:
             lead = decision.lead_hours
             if decision.action != "store" or decision.cutoff is None or decision.policy_name is None:
-                summary["skipped"].append(
-                    {
-                        "match_id": target.match_id,
-                        "lead_hours": lead,
-                        "reason": decision.reason,
-                        "policy_name": None if horizon is None else horizon["policy_name"],
-                    }
+                _skip(
+                    summary,
+                    match_id=target.match_id,
+                    lead_hours=lead,
+                    reason=decision.reason,
+                    policy_name=None if horizon is None else horizon["policy_name"],
                 )
                 continue
             try:
@@ -168,20 +174,39 @@ def run_batch(
                     current_finished_ids=current_finished_ids,
                 )
             except (FeatureSchemaError, RuntimeError, ValueError) as error:
-                summary["failures"].append({"match_id": target.match_id, "lead_hours": lead, "error": str(error)})
-                continue
-            if freshness.blocked or freshness.status in blocked_statuses:
-                summary["skipped"].append(
-                    {"match_id": target.match_id, "lead_hours": lead, "reason": freshness.status, "warnings": freshness.warnings}
+                summary["failures"].append(
+                    {
+                        "match_id": target.match_id,
+                        "lead_hours": lead,
+                        "error": str(error),
+                        "category": "missing_required_features",
+                    }
                 )
                 continue
-            for model_name in ("xgboost_c", "elo"):
+            if freshness.blocked or freshness.status in blocked_statuses:
+                _skip(
+                    summary,
+                    match_id=target.match_id,
+                    lead_hours=lead,
+                    reason=freshness.status,
+                    warnings=freshness.warnings,
+                )
+                continue
+            for role, model_name, directory, spec in jobs:
                 try:
-                    probabilities = _score(model_name, model_dirs[model_name], frame)
+                    probabilities = _score(model_name, directory, frame)
                     home, draw, away = normalize_probabilities(*probabilities)
                 except (FeatureSchemaError, RuntimeError, ValueError) as error:
                     summary["failures"].append(
-                        {"match_id": target.match_id, "model": model_name, "lead_hours": lead, "error": str(error)}
+                        {
+                            "match_id": target.match_id,
+                            "model": model_name,
+                            "model_version": spec.get("version"),
+                            "prediction_role": role,
+                            "lead_hours": lead,
+                            "error": str(error),
+                            "category": skip_category(str(error)),
+                        }
                     )
                     continue
                 record = _record(
@@ -193,7 +218,8 @@ def run_batch(
                     provenance=provenance,
                     frame=frame,
                     model_name=model_name,
-                    deployment=deployment,
+                    model_spec=spec,
+                    prediction_role=role,
                     home=home,
                     draw=draw,
                     away=away,
@@ -201,7 +227,7 @@ def run_batch(
                 if not execute or engine is None:
                     summary["dry_run_rows"].append(record)
                     continue
-                _store_record(engine, summary, record, model_ids[model_name], target.match_id)
+                _store_record(engine, summary, record, model_ids[f"{role}:{model_name}"], target.match_id)
     return summary
 
 
@@ -317,12 +343,13 @@ def _record(
     provenance: dict[str, Any],
     frame: pd.DataFrame,
     model_name: str,
-    deployment: dict[str, Any],
+    model_spec: dict[str, Any],
+    prediction_role: str,
     home: str,
     draw: str,
     away: str,
 ) -> dict[str, Any]:
-    model = deployment["models"][model_name]
+    model = model_spec
     snapshot = snapshot_payload(frame.iloc[0], variant_c_columns())
     if decision.timing == "LATE":
         warnings = [*warnings, "This row is a late prediction and is not a 24-hour pre-match forecast."]
@@ -340,7 +367,7 @@ def _record(
         "schema_version": f"{FEATURE_SCHEMA_VERSION}+{model['feature_schema_version']}",
         "fingerprint": fingerprint_payload(snapshot),
         "snapshot": json.dumps(snapshot),
-        "provenance": json.dumps(provenance),
+        "provenance": json.dumps({**provenance, "prediction_role": prediction_role, "model_version": model["version"]}),
         "freshness": freshness_status,
         "freshness_detail": json.dumps(
             {
@@ -351,6 +378,7 @@ def _record(
                 "recent_result_freshness": provenance.get("recent_result_freshness"),
                 "feature_coverage": provenance.get("feature_coverage"),
                 "prediction_readiness": provenance.get("prediction_readiness"),
+                "prediction_role": prediction_role,
             }
         ),
         "timing": decision.timing,
@@ -391,6 +419,28 @@ def _store_record(engine: Any, summary: dict[str, Any], record: dict[str, Any], 
         supersede(engine, old_id, prediction_id)
         summary["superseded"] += 1
     summary["stored"] += 1
+
+
+def _model_jobs(
+    deployment: dict[str, Any],
+    model_dirs: dict[str, Path],
+    shadow: dict[str, Any] | None,
+) -> list[tuple[str, str, Path, dict[str, Any]]]:
+    jobs = [
+        ("PRIMARY", name, model_dirs[name], deployment["models"][name])
+        for name in ("xgboost_c", "elo")
+    ]
+    if shadow is None:
+        return jobs
+    shadow_dirs = shadow["dirs"]
+    for name in ("xgboost_c", "elo"):
+        jobs.append(("SHADOW", name, shadow_dirs[name], shadow["models"][name]))
+    return jobs
+
+
+def _skip(summary: dict[str, Any], **fields: Any) -> None:
+    fields["category"] = skip_category(str(fields.get("reason") or "other"))
+    summary["skipped"].append(fields)
 
 
 def _league_entries(config: dict[str, Any]) -> list[dict[str, str]]:

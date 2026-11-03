@@ -68,9 +68,17 @@ def main(argv: list[str] | None = None) -> int:
     daily = sub.add_parser("daily")
     daily.add_argument("--mode", choices=("check", "execute"), required=True)
     daily.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
+    daily.add_argument("--shadow", action="store_true")
     refit = sub.add_parser("refit")
     refit.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
     refit.add_argument("--deployment", default=str(ROOT / "services" / "ml" / "artifacts" / "prospective"))
+    refit.add_argument("--execute", action="store_true")
+    promote = sub.add_parser("promote")
+    promote.add_argument("--model", required=True, choices=("xgboost_c", "elo"))
+    promote.add_argument("--version", required=True)
+    promote.add_argument("--confirm", action="store_true")
+    rollback = sub.add_parser("rollback")
+    rollback.add_argument("--confirm", action="store_true")
     parsed = parser.parse_args(args)
     _load_env(ROOT / ".env")
     if parsed.command == "freeze":
@@ -99,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         return _daily(parsed)
     if parsed.command == "refit":
         return _refit(parsed)
+    if parsed.command == "promote":
+        return _promote(parsed)
+    if parsed.command == "rollback":
+        return _rollback(parsed)
     return 2
 
 
@@ -130,6 +142,7 @@ def _run_prediction(
     lead_hours_raw: str,
     policy: str,
     write_report: bool,
+    shadow: bool = False,
 ) -> tuple[int, dict[str, object]]:
     config = _read_json(config_path)
     if policy == "manual-daily-v1":
@@ -145,11 +158,10 @@ def _run_prediction(
         horizon = None
         leads = _lead_hours(lead_hours_raw, config)
     deployment = load_deployment(deployment_dir)
-    version = deployment["deployment_version"]
-    model_dirs = {
-        "xgboost_c": deployment_dir / "xgboost_c" / version,
-        "elo": deployment_dir / "elo" / version,
-    }
+    try:
+        deployment, model_dirs, shadow_payload = _resolve_models(deployment_dir, deployment, config, shadow=shadow)
+    except (FileNotFoundError, RuntimeError, KeyError) as error:
+        return 2, {"error": str(error), "category": "model_artifact_unavailable"}
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
         return 2, {"error": "DATABASE_URL is not set."}
@@ -169,6 +181,7 @@ def _run_prediction(
         database_url=database_url,
         model_dirs=model_dirs,
         horizon=horizon if isinstance(horizon, dict) else None,
+        shadow=shadow_payload,
     )
     public = _public_summary(summary)
     if write_report:
@@ -308,6 +321,9 @@ def _daily(parsed: object) -> int:
             return CommandOutput(1, None, "Ingestion health report was not an object.")
         return CommandOutput(0, payload, None)
 
+    shadow_config = config.get("shadow") if isinstance(config.get("shadow"), dict) else {}
+    shadow = bool(getattr(parsed, "shadow", False) or shadow_config.get("enabled"))
+
     def predict(store: bool) -> dict[str, object]:
         code, summary = _run_prediction(
             config_path=config_path,
@@ -318,6 +334,7 @@ def _daily(parsed: object) -> int:
             lead_hours_raw="",
             policy="manual-daily-v1",
             write_report=store,
+            shadow=shadow,
         )
         if code != 0:
             raise RuntimeError(str(summary.get("error") or "Prediction generation failed."))
@@ -374,9 +391,16 @@ def _daily(parsed: object) -> int:
         secret_values=secrets,
     )
     summary = dict(result.summary)
+    summary["shadow_inference"] = shadow
+    summary.update(_daily_context(config, now=datetime.now(timezone.utc), reports=reports))
+    from football_analytics_ml.prospective.upcoming import format_operator_summary
+
+    summary["operator_summary"] = format_operator_summary(summary)
     path = _write_report("daily-run" if execute else "daily-check", summary)
     summary["report"] = str(path)
+    _write_named_report(reports / "daily_execution_summary.json", summary)
     print(json.dumps(summary, indent=2, default=str))
+    print(summary.get("operator_summary") or "")
     return result.exit_code
 
 
@@ -622,14 +646,209 @@ def _health(parsed: object) -> int:
 
 
 def _refit(parsed: object) -> int:
+    from football_analytics_ml.prospective.production_refit import execute_production_refit
     from football_analytics_ml.prospective.refit import build_refit_plan
 
     config = _read_json(Path(parsed.config))  # type: ignore[attr-defined]
-    plan = build_refit_plan(config, deployment_dir=Path(parsed.deployment))  # type: ignore[attr-defined]
-    path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports" / "production-refit-plan.json"
-    path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"executed": False, "proposed_version": plan["proposed_version"], "report": str(path)}, indent=2))
+    deployment_dir = Path(parsed.deployment)  # type: ignore[attr-defined]
+    reports = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    if not parsed.execute:  # type: ignore[attr-defined]
+        plan = build_refit_plan(config, deployment_dir=deployment_dir)
+        path = reports / "production-refit-plan.json"
+        path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"executed": False, "proposed_version": plan["proposed_version"], "report": str(path)}, indent=2))
+        return 0
+    dataset = ROOT / "services" / "ml" / "data" / "processed" / "cross-competition" / "variant_c_full_context.parquet"
+    metadata = dataset.parent / "dataset_metadata.json"
+    report = execute_production_refit(
+        config,
+        deployment_dir=deployment_dir,
+        dataset_path=dataset,
+        metadata_path=metadata,
+    )
+    versions = {
+        "kind": "model_versions",
+        "generated_at": report["generated_at"],
+        "primary": {"xgboost_c": "1.0.0", "elo": "1.0.0"},
+        "shadow_candidates": {"xgboost_c": report["proposed_version"], "elo": report["proposed_version"]},
+        "shadow_enabled": False,
+        "automatic_promotion": False,
+        "promoted": False,
+        "artifacts": {
+            "xgboost_c": report["xgboost_c"],
+            "elo": report["elo"],
+        },
+        "training_seasons": report["training_seasons"],
+        "dataset_fingerprint": report["dataset_fingerprint"],
+        "independent_historical_evaluation": None,
+    }
+    refit_path = reports / "production_refit.json"
+    versions_path = reports / "model_versions.json"
+    refit_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    versions_path.write_text(json.dumps(versions, indent=2) + "\n", encoding="utf-8")
+    print(
+        json.dumps(
+            {
+                "executed": True,
+                "deployed": False,
+                "promoted": False,
+                "proposed_version": report["proposed_version"],
+                "training_rows": report["dataset_audit"]["training_rows"],
+                "report": str(refit_path),
+                "versions": str(versions_path),
+            },
+            indent=2,
+        )
+    )
     return 0
+
+
+def _promote(parsed: object) -> int:
+    from football_analytics_ml.prospective.roles import promote_model
+
+    path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "model-roles.json"
+    try:
+        roles = promote_model(
+            path,
+            model_name=str(parsed.model),  # type: ignore[attr-defined]
+            version=str(parsed.version),  # type: ignore[attr-defined]
+            confirm=bool(parsed.confirm),  # type: ignore[attr-defined]
+        )
+    except RuntimeError as error:
+        print(json.dumps({"promoted": False, "error": str(error)}, indent=2), file=sys.stderr)
+        return 2
+    print(json.dumps({"promoted": True, "primary": roles["primary"], "artifacts_deleted": False}, indent=2))
+    return 0
+
+
+def _rollback(parsed: object) -> int:
+    from football_analytics_ml.prospective.roles import rollback_models
+
+    path = ROOT / "services" / "ml" / "artifacts" / "prospective" / "model-roles.json"
+    try:
+        roles = rollback_models(path, confirm=bool(parsed.confirm))  # type: ignore[attr-defined]
+    except RuntimeError as error:
+        print(json.dumps({"rolled_back": False, "error": str(error)}, indent=2), file=sys.stderr)
+        return 2
+    print(json.dumps({"rolled_back": True, "primary": roles["primary"], "predictions_rewritten": False}, indent=2))
+    return 0
+
+
+def _resolve_models(
+    deployment_dir: Path,
+    deployment: dict[str, object],
+    config: dict[str, object],
+    *,
+    shadow: bool,
+) -> tuple[dict[str, object], dict[str, Path], dict[str, object] | None]:
+    from football_analytics_ml.prospective.production_refit import describe_saved_model
+    from football_analytics_ml.prospective.roles import load_roles
+
+    roles = load_roles(deployment_dir / "model-roles.json")
+    models = dict(deployment.get("models") or {})
+    if not isinstance(models, dict):
+        raise RuntimeError("Deployment models are missing.")
+    dirs: dict[str, Path] = {}
+    resolved_models: dict[str, object] = {}
+    for name in ("xgboost_c", "elo"):
+        current = models.get(name)
+        if not isinstance(current, dict):
+            raise RuntimeError(f"Deployment is missing {name}.")
+        version = str(roles["primary"][name])
+        if version == str(current.get("version")):
+            dirs[name] = deployment_dir / name / version
+            resolved_models[name] = current
+            continue
+        spec = describe_saved_model(deployment_dir, name, version)
+        dirs[name] = deployment_dir / name / version
+        resolved_models[name] = spec
+    resolved = {**deployment, "models": resolved_models}
+    if not shadow:
+        return resolved, dirs, None
+    shadow_config = config.get("shadow") if isinstance(config.get("shadow"), dict) else {}
+    configured = shadow_config.get("versions") if isinstance(shadow_config.get("versions"), dict) else {}
+    shadow_versions = {
+        "xgboost_c": str(configured.get("xgboost_c") or roles["shadow"]["xgboost_c"]),
+        "elo": str(configured.get("elo") or roles["shadow"]["elo"]),
+    }
+    shadow_models = {}
+    shadow_dirs = {}
+    for name, version in shadow_versions.items():
+        if version == str(resolved_models[name]["version"]):  # type: ignore[index]
+            raise RuntimeError(f"Shadow version for {name} must be different from the primary version.")
+        shadow_models[name] = describe_saved_model(deployment_dir, name, version)
+        shadow_dirs[name] = deployment_dir / name / version
+    return resolved, dirs, {"models": shadow_models, "dirs": shadow_dirs}
+
+
+def _daily_context(config: dict[str, object], *, now: datetime, reports: Path) -> dict[str, object]:
+    from football_analytics_ml.prospective.coupe import investigate_coupe_de_france
+    from football_analytics_ml.prospective.shadow import build_shadow_comparison
+    from football_analytics_ml.prospective.store import fetch_target_fixtures
+    from football_analytics_ml.prospective.upcoming import build_upcoming_report
+
+    section = config.get("manual_daily") if isinstance(config.get("manual_daily"), dict) else {}
+    season = str(config.get("season") or "")
+    leagues = [str(name) for name in section.get("target_competitions") or []]
+    upcoming: dict[str, object] | None = None
+    comparison: dict[str, object] | None = None
+    database_url = os.environ.get("DATABASE_URL")
+    if database_url and leagues:
+        try:
+            engine = create_write_engine(database_url)
+            fixtures = fetch_target_fixtures(engine, season_name=season, leagues=leagues, policy_name="manual-daily-v1")
+            upcoming = build_upcoming_report(
+                fixtures,
+                now=now,
+                min_lead_hours=float(section.get("min_lead_hours") or 6),
+                max_lead_hours=float(section.get("max_lead_hours") or 48),
+                policy_name=str(section.get("policy_name") or "manual-daily-v1"),
+            )
+            predictions = fetch_predictions(engine)
+            matches = fetch_match_states(engine, sorted({str(row["match_id"]) for row in predictions}))
+            comparison = build_shadow_comparison(
+                predictions,
+                matches,
+                policy_name="manual-daily-v1",
+                tolerance_seconds=float(section.get("timestamp_tolerance_seconds") or 120),
+                now=now,
+            )
+        except Exception as error:  # noqa: BLE001 - the daily result is already stored
+            upcoming = {"status": "unavailable", "reason": str(error), "fixtures": []}
+            comparison = {"status": "unavailable", "reason": str(error), "pairs": []}
+    else:
+        upcoming = {"status": "unavailable", "reason": "DATABASE_URL is not set.", "fixtures": []}
+        comparison = {"status": "unavailable", "reason": "DATABASE_URL is not set.", "pairs": []}
+    sync_config = ROOT / str(section.get("sync_config") or "config/current-season.json")
+    current = _read_json(sync_config) if sync_config.is_file() else {}
+    manifest_path = ROOT / str(current.get("cupManifest") or "data/footystats/current-cup-discovery.json")
+    catalog_path = ROOT / "config" / "competition-catalog.json"
+    manifest = _read_json(manifest_path) if manifest_path.is_file() else None
+    catalog = _read_json(catalog_path) if catalog_path.is_file() else None
+    cups = current.get("cups") if isinstance(current.get("cups"), list) else []
+    coupe = investigate_coupe_de_france(
+        catalog=catalog,
+        cup_manifest=manifest,
+        season=str(current.get("season") or season),
+        selected_in_current_config="Coupe de France" in cups,
+    )
+    if isinstance(upcoming, dict):
+        _write_named_report(reports / "upcoming_prediction_opportunities.json", upcoming)
+    if isinstance(comparison, dict):
+        _write_named_report(reports / "shadow_comparison.json", comparison)
+    _write_named_report(reports / "coupe-de-france.json", coupe)
+    return {
+        "upcoming_prediction_opportunities": upcoming,
+        "next_recommended_manual_run": None if not isinstance(upcoming, dict) else upcoming.get("recommendation"),
+        "coupe_de_france": coupe,
+        "shadow_comparison": comparison,
+    }
+
+
+def _write_named_report(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
 
 
 def _ledger(policy: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:

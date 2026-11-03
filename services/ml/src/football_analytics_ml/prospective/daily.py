@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from football_analytics_ml.prospective.operations import workflow_lock
+from football_analytics_ml.prospective.skip_reasons import category_counts
 from football_analytics_ml.prospective.timing import classify_horizon_time
 
 TARGET_LEAGUES = (
@@ -609,6 +610,7 @@ def _apply_prediction(summary: dict[str, Any], prediction: Mapping[str, Any], ex
     reasons = skipped_reason_counts(prediction)
     failures = prediction.get("failures") if isinstance(prediction.get("failures"), list) else []
     duplicates = int(prediction.get("duplicates") or 0)
+    categories = category_counts(list(prediction.get("skipped") or []), duplicates=duplicates)
     would_block = summary["predictions"].get("would_block")
     if not execute:
         status = "skipped_dry_run"
@@ -629,12 +631,14 @@ def _apply_prediction(summary: dict[str, Any], prediction: Mapping[str, Any], ex
         "duplicates": duplicates,
         "failures": failures,
         "policy_name": prediction.get("policy_name") or POLICY_NAME,
+        "categories": categories,
     }
     if would_block:
         summary["predictions"]["would_block"] = would_block
     summary["predictions_generated"] = summary["predictions"]["generated"]
     summary["predictions_skipped"] = summary["predictions"]["skipped"]
     summary["skipped_prediction_reasons"] = reasons
+    summary["skipped_prediction_categories"] = categories
     summary["probabilities_overwritten"] = False
     for failure in failures:
         message = str(failure.get("error") if isinstance(failure, dict) else failure)
@@ -687,6 +691,8 @@ def _empty_summary(execute: bool, now: datetime) -> dict[str, Any]:
         "provider_called": False,
         "probabilities_overwritten": False,
         "automatic_tuning": False,
+        "automatic_promotion": False,
+        "shadow_inference": False,
         "status": "running",
         "credentials": {},
         "configuration_errors": [],
@@ -701,6 +707,7 @@ def _empty_summary(execute: bool, now: datetime) -> dict[str, Any]:
         "predictions_generated": None,
         "predictions_skipped": None,
         "skipped_prediction_reasons": {},
+        "skipped_prediction_categories": {},
         "predictions": {"status": "not_run", "generated": None, "skipped": None, "failures": []},
         "outcomes_evaluated": None,
         "xgboost_log_loss": None,

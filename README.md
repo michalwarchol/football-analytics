@@ -102,6 +102,8 @@ pnpm ml:prospective:predict
 pnpm ml:prospective:predict --execute
 pnpm ml:prospective:evaluate
 pnpm ml:prospective:report
+pnpm ml:prospective:refit
+pnpm ml:prospective:refit --execute
 pnpm daily:check
 pnpm daily
 ```
@@ -134,6 +136,7 @@ Read-only routes:
 - `GET /api/statistics/overview`
 - `GET /api/fixtures/upcoming`
 - `GET /api/predictions`
+- `GET /api/predictions/opportunities`
 - `GET /api/predictions/:id`
 - `GET /api/predictions/evaluation`
 - `GET /api/models/prospective`
@@ -182,14 +185,14 @@ Other commands:
 
 `pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run of the `lead-24h` policy. `--execute` stores those probabilities with the real clock time.
 
-`pnpm daily:check` previews the separate `manual-daily-v1` horizon (kickoff 6 to 48 hours away, five domestic leagues) without a provider call and without writing probabilities. `pnpm daily` synchronizes the current season, then stores that policy only when the sync succeeded and the fetch is fresh. It does not start cron or systemd. The difference between the two policies, the summary fields, and the recovery rules are in [docs/prospective-operations.md](docs/prospective-operations.md) and [docs/prospective-monitoring.md](docs/prospective-monitoring.md).
+`pnpm daily:check` previews the separate `manual-daily-v1` horizon (kickoff 6 to 48 hours away, five domestic leagues) without a provider call and without writing probabilities. The check report names the next fixtures, the UTC eligibility window, and a recommended time to run `pnpm daily` again. That recommendation is not a scheduler. `pnpm daily` synchronizes the current season, then stores that policy only when the sync succeeded and the fetch is fresh. It does not start cron or systemd. Shadow candidates `xgboost_c` `1.1.0` and `elo` `1.1.0` stay unused unless `--shadow` is passed or `shadow.enabled` is true. Promotion is a separate confirmed command. The difference between the two policies, the summary fields, and the recovery rules are in [docs/prospective-operations.md](docs/prospective-operations.md), [docs/prospective-monitoring.md](docs/prospective-monitoring.md), [docs/production-model-refit.md](docs/production-model-refit.md), and [docs/shadow-model-evaluation.md](docs/shadow-model-evaluation.md).
 
 The frozen XGBoost C and Elo versions and the monitoring reports are also described in [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
 
 ## Next phases
 
-1. Collect prospective predictions before 2026/2027 kickoffs and score them after the matches finish. Do not treat 2024/2025 or 2025/2026 as an untouched holdout.
+1. Collect prospective predictions before 2026/2027 kickoffs and score primary and shadow versions only on matching future fixtures. Do not treat 2024/2025 or 2025/2026 as an untouched holdout, and do not promote `1.1.0` from a handful of matches.
 2. Decide whether a calibration layer is worth adding from the separated temperature experiment in `services/ml/artifacts/advanced-ml/reports/calibration.json`.
-3. Keep ensembles out until the prospective ledger has a completed sample. Do not add betting recommendations.
+3. Keep ensembles out until the prospective ledger has a completed sample large enough for a paired comparison. Do not add betting recommendations.
 
 Gradient-boosted training and the chronological comparison are documented in [docs/advanced-machine-learning.md](docs/advanced-machine-learning.md) and [docs/advanced-model-evaluation.md](docs/advanced-model-evaluation.md).

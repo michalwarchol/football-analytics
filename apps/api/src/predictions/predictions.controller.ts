@@ -26,6 +26,12 @@ export class PredictionsController {
     return this.predictions.evaluation(query);
   }
 
+  @Get("predictions/opportunities")
+  @ApiOkResponse({ description: "Next domestic fixtures and the manual prediction window. This does not schedule a run." })
+  opportunities() {
+    return this.predictions.upcomingOpportunities();
+  }
+
   @Get("predictions/fixtures")
   @ApiOkResponse({ description: "Prospective predictions grouped by fixture. Probabilities are not guaranteed outcomes." })
   fixtures(@Query() query: PredictionQueryDto) {
