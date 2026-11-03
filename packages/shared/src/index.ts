@@ -181,6 +181,7 @@ export interface PredictionSummary {
   matchStatus: MatchStatus;
   modelName: string;
   modelVersion: string;
+  predictionRole: "PRIMARY" | "SHADOW";
   policyName: string;
   timing: PredictionTiming;
   recordStatus: PredictionRecordStatus;
@@ -202,10 +203,44 @@ export interface PredictionSummary {
 export interface FixtureModelComparison {
   modelName: string;
   modelVersion: string;
+  predictionRole: "PRIMARY" | "SHADOW";
+  policyName: string;
   logLoss: number | null;
   brierScore: number | null;
   argmax: "H" | "D" | "A" | null;
   correct: boolean | null;
+  createdAt: string;
+  actualLeadHours: number;
+  freshnessStatus: FreshnessStatus;
+}
+
+export interface UpcomingPredictionOpportunity {
+  matchId: string;
+  competition: string;
+  homeTeam: string;
+  awayTeam: string;
+  kickoffTime: string;
+  kickoffTimeWarsaw: string;
+  status: string;
+  hoursUntilKickoff: number;
+  eligibility: "eligible" | "too_early" | "too_close_to_kickoff" | "invalid_fixture_status";
+  eligibilityReason: string;
+  eligibleFrom: string;
+  eligibleUntil: string;
+  eligibleFromWarsaw: string;
+  eligibleUntilWarsaw: string;
+  predictionExists: boolean;
+  existingPolicy: string | null;
+  existingModelVersions: string[];
+  rescheduled: boolean;
+}
+
+export interface UpcomingPredictionReport {
+  policyName: string;
+  currentlyEligible: number;
+  fixtures: UpcomingPredictionOpportunity[];
+  recommendation: string;
+  scheduledAutomatically: false;
 }
 
 export interface PredictionFixtureGroup {

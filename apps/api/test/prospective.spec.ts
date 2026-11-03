@@ -337,6 +337,13 @@ describe("prospective ledger", () => {
     expect(listed.body.data[0].awayTeamName).toBe("Chelsea");
     expect(listed.body.data[0].competitionName).toBe("Premier League");
     expect(listed.body.data[0].evaluationEligible).toBe(false);
+    expect(listed.body.data[0].predictionRole).toBe("PRIMARY");
+    expect(listed.body.data[0].modelVersion).toBe("1.0.0");
+    const opportunities = await request(app.getHttpServer()).get("/api/predictions/opportunities");
+    expect(opportunities.status).toBe(200);
+    expect(opportunities.body.scheduledAutomatically).toBe(false);
+    expect(opportunities.body.policyName).toBe("manual-daily-v1");
+    expect(Array.isArray(opportunities.body.fixtures)).toBe(true);
     const grouped = await request(app.getHttpServer()).get("/api/predictions/fixtures");
     expect(grouped.status).toBe(200);
     expect(grouped.body.data[0].matchId).toBe(listed.body.data[0].matchId);

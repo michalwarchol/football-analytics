@@ -83,4 +83,4 @@ Use a kickoff as `$cutoff` only when `Match.kickoffPrecision` is `INSTANT`. Do n
 
 ## Prospective ledger
 
-`MatchObservation` is append-only. `publishedAt` stays null when the provider did not send a publication time. `ProspectivePrediction` stores one pre-match probability vector. A trigger rejects changes to those probabilities and to the creation time, cutoff, and feature snapshot. `ProspectiveOutcome` holds the later result used for evaluation. `DeployedModel` is one frozen artifact version. Details are in [prospective predictions](prospective-predictions.md).
+`MatchObservation` is append-only. `publishedAt` stays null when the provider did not send a publication time. `ProspectivePrediction` stores one pre-match probability vector. A trigger rejects changes to those probabilities and to the creation time, cutoff, and feature snapshot. The same match can have one row per deployed model version. `provenance.prediction_role` is `PRIMARY` or `SHADOW` and is written with the row. `ProspectiveOutcome` holds the later result used for evaluation. `DeployedModel` is one frozen artifact version. Details are in [prospective predictions](prospective-predictions.md).

@@ -28,7 +28,24 @@ The manual report records the actual lead-time distribution and these groups:
 
 A paired log loss is null when there is no shared fixture. It is not reported as zero. Differences in lead time or in the fixture set mean a cross-policy comparison is not fair. The report states that and does not use prospective results to tune either model.
 
-`pnpm daily` writes `daily-evaluation-*.json`, `daily-monitoring-*.json`, and `daily-run-*.json` or `daily-check-*.json`. Those files do not replace `latest-monitoring.json` or `latest-evaluation.json`. `pnpm daily:check` does not attach new outcomes.
+`pnpm daily` writes `daily-evaluation-*.json`, `daily-monitoring-*.json`, and `daily-run-*.json` or `daily-check-*.json`. It also refreshes `upcoming_prediction_opportunities.json`, `shadow_comparison.json`, `daily_execution_summary.json`, and `coupe-de-france.json`. Those files do not replace `latest-monitoring.json` or `latest-evaluation.json`. `pnpm daily:check` does not attach new outcomes.
+
+## Reading a skip
+
+| Category | Usual reason code | Meaning |
+| --- | --- | --- |
+| `too_early` | `beyond_horizon` | Kickoff is more than 48 hours away |
+| `too_close_to_kickoff` | `inside_minimum_lead` | Fewer than 6 hours remain |
+| `already_predicted` | `duplicate` | This model version, policy, and kickoff already have a row |
+| `invalid_fixture_status` | `status_postponed` and the other status codes | The fixture is not a scheduled target |
+| `unsupported_competition` | `outside_target_competitions` | The competition is outside the five leagues |
+| `missing_kickoff` | `kickoff_not_instant` | The kickoff is not a timezone-aware instant |
+| `missing_required_features` | `MISSING` | The feature row cannot be scored |
+| `stale_data` | `STALE` | The fixture fetch is older than the freshness limit |
+| `model_artifact_unavailable` | artifact error | The requested model file is missing |
+| `other_validation_failure` | `BLOCKED` and anything else | The row failed another check |
+
+A successful run can have a large `too_early` count. That count is not a failure. The upcoming section is the place to see the next window. The individual skipped fixtures are not listed one by one.
 
 The mean of the per-match log loss is the aggregate log loss. The same is true for the multiclass Brier score. Argmax ties resolve toward home, then draw, then away.
 

@@ -64,6 +64,8 @@
     "ml:prospective:workflow": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective workflow",
     "ml:prospective:health": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective health",
     "ml:prospective:refit": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective refit",
+    "ml:prospective:promote": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective promote",
+    "ml:prospective:rollback": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective rollback",
     "daily": "bash scripts/daily.sh execute",
     "daily:check": "bash scripts/daily.sh check",
     "audit:data": "uv run --directory services/ml python -m football_analytics_ml.audit --scope data",

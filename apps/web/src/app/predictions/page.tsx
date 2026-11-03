@@ -7,8 +7,10 @@ import type {
   DeployedModelSummary,
   Page,
   PredictionFixtureGroup,
+  PredictionSummary,
   ProspectiveEvaluationSummary,
   UpcomingFixture,
+  UpcomingPredictionReport,
 } from "@football-analytics/shared";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { apiGet } from "@/lib/api";
@@ -18,10 +20,15 @@ function percent(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function modelLine(group: PredictionFixtureGroup, modelName: string): string {
-  const row = group.predictions.find((prediction) => prediction.modelName === modelName && prediction.recordStatus === "ACTIVE");
-  if (!row) return "—";
-  return `H ${percent(row.homeWinProbability)} · D ${percent(row.drawProbability)} · A ${percent(row.awayWinProbability)}`;
+function modelLines(group: PredictionFixtureGroup, modelName: string): string[] {
+  const rows = group.predictions.filter((prediction) => prediction.modelName === modelName && prediction.recordStatus === "ACTIVE");
+  if (rows.length === 0) return ["—"];
+  return rows.map((row) => versionLine(row));
+}
+
+function versionLine(row: PredictionSummary): string {
+  const role = row.predictionRole ?? "PRIMARY";
+  return `${row.modelVersion} ${role} · ${row.actualLeadHours.toFixed(1)}h · ${row.freshnessStatus} · H ${percent(row.homeWinProbability)} · D ${percent(row.drawProbability)} · A ${percent(row.awayWinProbability)}`;
 }
 
 export default function PredictionsPage() {
@@ -37,6 +44,10 @@ export default function PredictionsPage() {
   const models = useQuery({
     queryKey: ["prospective-models"],
     queryFn: () => apiGet<DeployedModelSummary[]>("/api/models/prospective"),
+  });
+  const opportunities = useQuery({
+    queryKey: ["prediction-opportunities"],
+    queryFn: () => apiGet<UpcomingPredictionReport>("/api/predictions/opportunities"),
   });
   const upcoming = useQuery({
     queryKey: ["upcoming", competitionId, from],
@@ -131,6 +142,66 @@ export default function PredictionsPage() {
         />
       </div>
       <section className="space-y-3">
+        <h2 className="text-lg font-medium">Upcoming prediction opportunities</h2>
+        <p className="text-sm text-muted">
+          The manual window opens 48 hours before kickoff and closes 6 hours before kickoff. The next run is a
+          recommendation. It is not scheduled, and one daily run does not cover every later match.
+        </p>
+        {opportunities.isPending ? <LoadingState label="Loading prediction windows…" /> : null}
+        {opportunities.isError ? (
+          <ErrorState
+            message={opportunities.error instanceof Error ? opportunities.error.message : "Prediction windows could not be loaded."}
+          />
+        ) : null}
+        {opportunities.data && opportunities.data.currentlyEligible === 0 ? (
+          <EmptyState message="No target-league fixture is inside the prediction window right now." />
+        ) : null}
+        {opportunities.data && opportunities.data.fixtures.length > 0 ? (
+          <div className="overflow-x-auto rounded-xl border border-border">
+            <table className="min-w-full text-left text-sm">
+              <thead className="bg-card text-muted">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Match</th>
+                  <th className="px-3 py-2 font-medium">Kickoff</th>
+                  <th className="px-3 py-2 font-medium">Hours</th>
+                  <th className="px-3 py-2 font-medium">Eligibility</th>
+                  <th className="px-3 py-2 font-medium">Window</th>
+                  <th className="px-3 py-2 font-medium">Stored</th>
+                </tr>
+              </thead>
+              <tbody>
+                {opportunities.data.fixtures.map((fixture) => (
+                  <tr key={fixture.matchId} className="border-t border-border align-top">
+                    <td className="px-3 py-2">
+                      {fixture.homeTeam} vs {fixture.awayTeam}
+                      <span className="block text-xs text-muted">{fixture.competition}</span>
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {formatUtc(fixture.kickoffTime, true)} UTC
+                      <span className="block text-xs text-muted">{fixture.kickoffTimeWarsaw}</span>
+                    </td>
+                    <td className="px-3 py-2">{fixture.hoursUntilKickoff.toFixed(1)}</td>
+                    <td className="px-3 py-2">
+                      {fixture.eligibility}
+                      <span className="block text-xs text-muted">{fixture.eligibilityReason}</span>
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap text-xs">
+                      {formatUtc(fixture.eligibleFrom, true)} UTC
+                      <span className="block">until {formatUtc(fixture.eligibleUntil, true)} UTC</span>
+                    </td>
+                    <td className="px-3 py-2">
+                      {fixture.predictionExists ? fixture.existingModelVersions.join(", ") : "None"}
+                      <span className="block text-xs text-muted">{fixture.existingPolicy ?? fixture.status}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        {opportunities.data ? <p className="text-sm">{opportunities.data.recommendation}</p> : null}
+      </section>
+      <section className="space-y-3">
         <h2 className="text-lg font-medium">Upcoming matches</h2>
         {upcoming.isPending ? <LoadingState label="Loading upcoming fixtures…" /> : null}
         {upcoming.isError ? (
@@ -172,8 +243,9 @@ export default function PredictionsPage() {
       <section className="space-y-3">
         <h2 className="text-lg font-medium">Prediction ledger</h2>
         <p className="text-sm text-muted">
-          Each row is one fixture. XGBoost and Elo stay side by side. Superseded rows remain in the detail line and are
-          not rewritten.
+          Each row is one fixture. Primary and shadow versions stay separate. A stored row is a genuine prospective
+          probability. Retrospective reports are not shown here. Superseded rows remain in the detail line and are not
+          rewritten.
         </p>
         {fixtures.isPending ? <LoadingState label="Loading predictions…" /> : null}
         {fixtures.isError ? (
@@ -215,8 +287,20 @@ export default function PredictionsPage() {
                         {fixture.matchStatus}
                         <span className="block text-xs text-muted">{fixture.pending ? "Pending outcome" : "Completed outcome"}</span>
                       </td>
-                      <td className="px-3 py-2 font-mono text-xs">{modelLine(fixture, "xgboost_c")}</td>
-                      <td className="px-3 py-2 font-mono text-xs">{modelLine(fixture, "elo")}</td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {modelLines(fixture, "xgboost_c").map((line) => (
+                          <span key={line} className="block">
+                            {line}
+                          </span>
+                        ))}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-xs">
+                        {modelLines(fixture, "elo").map((line) => (
+                          <span key={line} className="block">
+                            {line}
+                          </span>
+                        ))}
+                      </td>
                       <td className="px-3 py-2">
                         {created?.freshnessStatus ?? "—"}
                         <span className="block text-xs text-muted">{created?.predictionReadiness}</span>
@@ -227,7 +311,11 @@ export default function PredictionsPage() {
                           : "Pending"}
                         {fixture.comparison.length > 0 ? (
                           <span className="block text-xs text-muted">
-                            {fixture.comparison.map((item) => `${item.modelName} ${item.correct ? "hit" : "miss"}`).join(" · ")}
+                            {fixture.comparison.map((item) =>
+                              `${item.modelName} ${item.modelVersion} ${item.predictionRole ?? "PRIMARY"} log loss ${
+                                item.logLoss === null ? "—" : item.logLoss.toFixed(3)
+                              } Brier ${item.brierScore === null ? "—" : item.brierScore.toFixed(3)}`,
+                            ).join(" · ")}
                           </span>
                         ) : null}
                       </td>
