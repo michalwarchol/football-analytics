@@ -449,4 +449,223 @@ describe("historical backfill", () => {
     const plan = await buildImportPlan(prisma, { config, manifest, dataSourceId: (await prisma.dataSource.findFirstOrThrow()).id });
     expect(plan.seasons.find((season) => season.seasonName === "2018/2019")?.skip).toBe(true);
   });
+
+  it("keeps a successful synchronization fresh when the fixture state is unchanged", async () => {
+    const config = testConfig({ endSeason: "2018/2019" });
+    const manifest = manifestFor(config);
+    const match = sampleMatch();
+    let fetchedAt = "2026-11-02T22:54:08.982Z";
+    const source: SeasonPageSource = {
+      async fetchSeasonMatches() {
+        return { matches: [structuredClone(match)], pages: 1, fetchedAt, pagesExpected: 1, providerTotalResults: 1 };
+      },
+    };
+    const first = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, refreshCompleted: true, logger: silent });
+    expect(first.results[0]?.status).toBe("COMPLETED");
+    expect(first.results[0]?.fixturesInserted).toBe(1);
+    const before = await prisma.matchObservation.findFirstOrThrow();
+    const firstSummary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    fetchedAt = "2026-11-05T11:10:09.000Z";
+    const second = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, refreshCompleted: true, logger: silent });
+    expect(second.results[0]?.status).toBe("COMPLETED");
+    expect(second.results[0]?.fixturesInserted).toBe(0);
+    expect(second.results[0]?.fixturesUpdated).toBe(0);
+    expect(await prisma.matchObservation.count()).toBe(1);
+    const after = await prisma.matchObservation.findFirstOrThrow();
+    expect(after.firstObservedAt.toISOString()).toBe(before.firstObservedAt.toISOString());
+    expect(after.fetchedAt.toISOString()).toBe(before.fetchedAt.toISOString());
+    const summary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    expect(summary.lastSuccessfulValidatedFetchAt).toBe("2026-11-05T11:10:09.000Z");
+    expect(summary.lastChangedDataAt).toBe(firstSummary.lastChangedDataAt);
+    expect(summary.lastSuccessfulCompleteSyncAt).not.toBe(firstSummary.lastSuccessfulCompleteSyncAt);
+    expect(summary.completionState).toBe("COMPLETED");
+  });
+
+  it("records changed fixture data without rewriting the original observation time", async () => {
+    const config = testConfig({ endSeason: "2018/2019" });
+    const manifest = manifestFor(config);
+    const match = sampleMatch();
+    let homeGoalCount = 2;
+    let fetchedAt = "2026-11-02T22:54:08.982Z";
+    const source: SeasonPageSource = {
+      async fetchSeasonMatches() {
+        return {
+          matches: [{ ...structuredClone(match), homeGoalCount }],
+          pages: 1,
+          fetchedAt,
+          pagesExpected: 1,
+          providerTotalResults: 1,
+        };
+      },
+    };
+    await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, refreshCompleted: true, logger: silent });
+    const original = await prisma.matchObservation.findFirstOrThrow();
+    homeGoalCount = 4;
+    fetchedAt = "2026-11-05T11:10:10.000Z";
+    const refreshed = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, refreshCompleted: true, logger: silent });
+    expect(refreshed.results[0]?.status).toBe("COMPLETED");
+    expect((refreshed.results[0]?.fixturesUpdated ?? 0) + (refreshed.results[0]?.fixturesInserted ?? 0)).toBeGreaterThan(0);
+    expect(await prisma.matchObservation.count()).toBe(2);
+    const preserved = await prisma.matchObservation.findUniqueOrThrow({ where: { id: original.id } });
+    expect(preserved.firstObservedAt.toISOString()).toBe(original.firstObservedAt.toISOString());
+    const summary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    expect(summary.lastChangedDataAt).toBe("2026-11-05T11:10:10.000Z");
+    expect(summary.lastSuccessfulValidatedFetchAt).toBe("2026-11-05T11:10:10.000Z");
+  });
+
+  it("does not treat an empty or incomplete provider response as a successful sync", async () => {
+    const config = testConfig({ endSeason: "2018/2019" });
+    const manifest = manifestFor(config);
+    const empty = await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      logger: silent,
+      source: {
+        async fetchSeasonMatches() {
+          return { matches: [], pages: 1, fetchedAt: "2026-11-05T11:10:00.000Z", pagesExpected: 1, providerTotalResults: 0 };
+        },
+      },
+    });
+    expect(empty.results[0]?.status).not.toBe("COMPLETED");
+    const failedSummary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES" } })).summary,
+    );
+    expect(failedSummary.lastSuccessfulCompleteSyncAt).toBeUndefined();
+    expect(failedSummary.validatedFetchAt).toBeUndefined();
+
+    await truncate();
+    const partial = await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      logger: silent,
+      source: {
+        async fetchSeasonMatches() {
+          return {
+            matches: [sampleMatch()],
+            pages: 1,
+            fetchedAt: "2026-11-05T11:10:00.000Z",
+            pagesExpected: 3,
+            providerTotalResults: 1,
+          };
+        },
+      },
+    });
+    expect(partial.results[0]?.status).toBe("PARTIAL");
+    const partialSummary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES" } })).summary,
+    );
+    expect(partialSummary.lastSuccessfulCompleteSyncAt).toBeUndefined();
+    expect(partialSummary.attemptedFetchAt).toBe("2026-11-05T11:10:00.000Z");
+  });
+
+  it("preserves the last successful sync when a later request fails or returns HTTP 429", async () => {
+    const config = testConfig({ endSeason: "2018/2019" });
+    const manifest = manifestFor(config);
+    const fetchedAt = "2026-11-05T11:10:09.000Z";
+    await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      refreshCompleted: true,
+      logger: silent,
+      source: {
+        async fetchSeasonMatches() {
+          return { matches: [sampleMatch()], pages: 1, fetchedAt, pagesExpected: 1, providerTotalResults: 1 };
+        },
+      },
+    });
+    const limited = await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      refreshCompleted: true,
+      logger: silent,
+      source: {
+        async fetchSeasonMatches() {
+          throw new ProviderRequestError("FootyStats temporary failure (429): slow down", 429, 3);
+        },
+      },
+    });
+    expect(limited.results[0]?.status).not.toBe("COMPLETED");
+    expect(limited.stoppedReason).toContain("429");
+    const summary = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    expect(summary.lastSuccessfulValidatedFetchAt).toBe(fetchedAt);
+    expect(summary.completionState).not.toBe("COMPLETED");
+    const invalid = await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      refreshCompleted: true,
+      logger: silent,
+      source: {
+        async fetchSeasonMatches() {
+          throw new Error("FootyStats response did not match the documented league-matches envelope");
+        },
+      },
+    });
+    expect(invalid.results[0]?.status).not.toBe("COMPLETED");
+    const preserved = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    expect(preserved.lastSuccessfulValidatedFetchAt).toBe(fetchedAt);
+    expect(preserved.lastSuccessfulCompleteSyncAt).toBe(summary.lastSuccessfulCompleteSyncAt);
+  });
+
+  it("refreshes one season checkpoint without moving another season's success time", async () => {
+    const config = testConfig();
+    const manifest = manifestFor(config);
+    let fetchedAt = "2026-11-02T22:54:08.982Z";
+    const source: SeasonPageSource = {
+      async fetchSeasonMatches(seasonId) {
+        const match =
+          seasonId === "1625"
+            ? sampleMatch()
+            : { ...sampleMatch(), id: 900100, season: "2019/2020", competition_id: 9001, date_unix: 1565377200 };
+        return { matches: [match], pages: 1, fetchedAt, pagesExpected: 1, providerTotalResults: 1 };
+      },
+    };
+    const first = await runHistoricalBackfill(prisma, { config, manifest, execute: true, source, logger: silent });
+    expect(first.results.map((result) => `${result.seasonExternalId}:${result.status}`)).toEqual([
+      "1625:COMPLETED",
+      "9001:COMPLETED",
+    ]);
+    const untouchedBefore = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "9001" } })).summary,
+    );
+    expect(untouchedBefore.lastSuccessfulValidatedFetchAt).toBe("2026-11-02T22:54:08.982Z");
+    fetchedAt = "2026-11-05T11:10:12.000Z";
+    const refreshed = await runHistoricalBackfill(prisma, {
+      config,
+      manifest,
+      execute: true,
+      refreshCompleted: true,
+      seasonNames: ["2018/2019"],
+      source,
+      logger: silent,
+    });
+    expect(refreshed.results.map((result) => `${result.seasonExternalId}:${result.status}`)).toEqual(["1625:COMPLETED"]);
+    const moved = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "1625" } })).summary,
+    );
+    const untouched = summaryOf(
+      (await prisma.historicalImportCheckpoint.findFirstOrThrow({ where: { category: "MATCHES", seasonExternalId: "9001" } })).summary,
+    );
+    expect(moved.lastSuccessfulValidatedFetchAt).toBe("2026-11-05T11:10:12.000Z");
+    expect(untouched.lastSuccessfulCompleteSyncAt).toBe(untouchedBefore.lastSuccessfulCompleteSyncAt);
+    expect(untouched.lastSuccessfulValidatedFetchAt).toBe("2026-11-02T22:54:08.982Z");
+  });
 });
+
+function summaryOf(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}

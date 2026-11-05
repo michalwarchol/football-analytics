@@ -103,6 +103,85 @@ def build_upcoming_report(
     }
 
 
+def operator_recommendation(
+    *,
+    fixture_recommendation: dict[str, Any] | None,
+    freshness: dict[str, Any] | None,
+    synchronization: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Explain the next manual action without ignoring a freshness block."""
+    freshness = freshness or {}
+    synchronization = synchronization or {}
+    if freshness.get("allows_prediction") is False:
+        competitions = freshness.get("competitions") if isinstance(freshness.get("competitions"), dict) else {}
+        blocked: list[str] = []
+        timestamps: list[dict[str, Any]] = []
+        for name, row in competitions.items():
+            if not isinstance(row, dict) or not row.get("blocked"):
+                continue
+            blocked.append(str(name))
+            timestamps.append(
+                {
+                    "competition": name,
+                    "source": row.get("timestamp_source"),
+                    "timestamp": row.get("timestamp"),
+                    "age_hours": row.get("age_hours"),
+                    "validated_fetch_at": row.get("validated_fetch_at"),
+                    "changed_data_at": row.get("changed_data_at"),
+                    "reason": row.get("reason"),
+                }
+            )
+        sync_status = str(synchronization.get("status") or "not_run")
+        succeeded = sync_status == "succeeded"
+        if succeeded:
+            action = "inspect_freshness_timestamps"
+            next_step = (
+                "Do not repeat pnpm daily only to send another paid provider request. "
+                "Synchronization already succeeded. Inspect the timestamps above and the per-competition "
+                "checkpoint before spending another request."
+            )
+        elif sync_status == "failed":
+            action = "repair_synchronization"
+            next_step = (
+                "Synchronization failed. Predictions cannot be generated until that failure is fixed. "
+                "Do not ignore the provider error and retry blindly."
+            )
+        else:
+            action = "sync_before_prediction"
+            next_step = (
+                "This run did not complete a provider synchronization. Predictions stay blocked until a "
+                "complete validated refresh is inside the stale window. pnpm daily performs that refresh "
+                "and will call the provider."
+            )
+        names = ", ".join(blocked) or "unknown"
+        return {
+            "action": action,
+            "scheduled_automatically": False,
+            "predictions_can_be_generated": False,
+            "synchronization_succeeded": succeeded,
+            "blocked_competitions": blocked,
+            "timestamps_used": timestamps,
+            "message": (
+                "Prediction generation is blocked by the freshness gate. "
+                f"Competitions: {names}. Synchronization status: {sync_status}. "
+                "Predictions cannot be generated until the gate allows them. "
+                f"{next_step}"
+            ),
+        }
+    if isinstance(fixture_recommendation, dict):
+        copied = dict(fixture_recommendation)
+        copied["predictions_can_be_generated"] = copied.get("action") == "run_now"
+        copied["synchronization_succeeded"] = synchronization.get("status") == "succeeded"
+        return copied
+    return {
+        "action": "unavailable",
+        "scheduled_automatically": False,
+        "predictions_can_be_generated": False,
+        "synchronization_succeeded": synchronization.get("status") == "succeeded",
+        "message": "No fixture recommendation is available.",
+    }
+
+
 def recommend_next_run(fixtures: list[dict[str, Any]], *, now: datetime) -> dict[str, Any]:
     """Pick the earliest useful manual run. Nothing here starts a timer."""
     open_now = [
@@ -160,9 +239,16 @@ def format_operator_summary(summary: dict[str, Any]) -> str:
     predictions = summary.get("predictions") if isinstance(summary.get("predictions"), dict) else {}
     reasons = summary.get("skipped_prediction_reasons") if isinstance(summary.get("skipped_prediction_reasons"), dict) else {}
     categories = summary.get("skipped_prediction_categories") if isinstance(summary.get("skipped_prediction_categories"), dict) else {}
+    stages = summary.get("stages") if isinstance(summary.get("stages"), dict) else {}
     lines = [
         "Football Analytics — Daily Update",
         "This is a manual recommendation. It is not an automatic schedule.",
+        "",
+        "Execution:",
+        f"- Status: {summary.get('status')}",
+        f"- Report: {summary.get('report_state')}",
+        f"- Synchronization stage: {stages.get('synchronization')}",
+        f"- Prediction stage: {stages.get('prediction')}",
         "",
         "Synchronization:",
         f"- Status: {sync.get('status')}",
@@ -178,6 +264,10 @@ def format_operator_summary(summary: dict[str, Any]) -> str:
         f"- Skip reasons: {reasons or '{}'}",
         f"- Skip categories: {categories or '{}'}",
     ]
+    warnings = summary.get("freshness_warnings") if isinstance(summary.get("freshness_warnings"), list) else []
+    if warnings:
+        lines.extend(["", "Freshness:"])
+        lines.extend(f"- {warning}" for warning in warnings)
     upcoming = summary.get("upcoming_prediction_opportunities")
     lines.extend(["", "Upcoming fixtures:"])
     if not isinstance(upcoming, dict) or not upcoming.get("fixtures"):

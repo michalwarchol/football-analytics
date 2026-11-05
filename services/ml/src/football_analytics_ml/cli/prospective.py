@@ -376,6 +376,7 @@ def _daily(parsed: object) -> int:
         execute=execute,
         env=os.environ,
         now=datetime.now(timezone.utc),
+        clock=lambda: datetime.now(timezone.utc),
         dependencies=DailyDependencies(
             plan=lambda: run_pnpm("data:current:plan", required_key="competitions"),
             sync=lambda: run_pnpm("data:current:sync", "--execute", required_key="reports"),
@@ -393,9 +394,19 @@ def _daily(parsed: object) -> int:
     summary = dict(result.summary)
     summary["shadow_inference"] = shadow
     summary.update(_daily_context(config, now=datetime.now(timezone.utc), reports=reports))
-    from football_analytics_ml.prospective.upcoming import format_operator_summary
+    from football_analytics_ml.prospective.upcoming import format_operator_summary, operator_recommendation
 
+    recommendation = operator_recommendation(
+        fixture_recommendation=summary.get("next_recommended_manual_run") if isinstance(summary.get("next_recommended_manual_run"), dict) else None,
+        freshness=summary.get("freshness") if isinstance(summary.get("freshness"), dict) else None,
+        synchronization=summary.get("synchronization") if isinstance(summary.get("synchronization"), dict) else None,
+    )
+    summary["next_recommended_manual_run"] = recommendation
+    upcoming = summary.get("upcoming_prediction_opportunities")
+    if isinstance(upcoming, dict):
+        upcoming["recommendation"] = recommendation
     summary["operator_summary"] = format_operator_summary(summary)
+    summary["report_state"] = "final"
     path = _write_report("daily-run" if execute else "daily-check", summary)
     summary["report"] = str(path)
     _write_named_report(reports / "daily_execution_summary.json", summary)
@@ -847,8 +858,9 @@ def _daily_context(config: dict[str, object], *, now: datetime, reports: Path) -
 
 
 def _write_named_report(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    from football_analytics_ml.prospective.operations import write_json
+
+    write_json(path, payload)
 
 
 def _ledger(policy: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
@@ -1004,12 +1016,14 @@ def _reference_frame():
 
 
 def _write_report(kind: str, payload: dict[str, object]) -> Path:
+    from football_analytics_ml.prospective.operations import write_json
+
     directory = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     path = directory / f"{kind}-{stamp}.json"
-    path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
-    (directory / f"latest-{kind}.json").write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    write_json(path, payload)
+    write_json(directory / f"latest-{kind}.json", payload)
     return path
 
 

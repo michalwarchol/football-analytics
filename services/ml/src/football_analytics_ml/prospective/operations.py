@@ -190,8 +190,11 @@ def scheduler_health(
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write JSON by replacing the destination only after the temporary file is complete."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, default=str) + "\n", encoding="utf-8")
+    temporary.replace(path)
 
 
 def environment_has_database() -> bool:

@@ -342,6 +342,13 @@ def test_daily_still_accepts_zero_predictions_and_records_the_category(tmp_path:
                         "fixtures": 1,
                         "byStatus": {"FINISHED": 0},
                         "latestFetchedAt": "2026-11-03T11:00:00+00:00",
+                        "synchronization": {
+                            "lastSuccessfulCompleteSyncAt": "2026-11-03T11:00:00+00:00",
+                            "lastSuccessfulValidatedFetchAt": "2026-11-03T11:00:00+00:00",
+                            "lastChangedDataAt": "2026-11-02T22:54:00+00:00",
+                            "completionState": "COMPLETED",
+                            "requestCount": 1,
+                        },
                     }
                     for name in ("Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1")
                 ]

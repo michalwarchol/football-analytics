@@ -15,7 +15,7 @@ pnpm daily
 
 `pnpm daily:check` is a dry run. It checks configuration, reports whether `FOOTYSTATS_API_KEY` is present without printing it, builds the current-season plan, reads ingestion health, and previews `manual-daily-v1` candidates. It does not call FootyStats and it does not insert probabilities.
 
-`pnpm daily` performs the same checks and then runs the paid synchronization. Prediction generation runs only after that synchronization succeeds and the target leagues with stored fixtures are inside `manual_daily.stale_fetch_hours`. A failed sync, a stale fetch, or a missing model artifact stops new predictions. Zero eligible fixtures is a successful prediction step with `predictions_generated` equal to 0.
+`pnpm daily` performs the same checks and then runs the paid synchronization. Prediction generation runs only after that synchronization succeeds and each target league has a successful complete synchronization inside `manual_daily.stale_fetch_hours`. A failed sync, a stale synchronization, or a missing model artifact stops new predictions. Zero eligible fixtures is a successful prediction step with `predictions_generated` equal to 0. The stale threshold stays 48 hours. It is not raised to force a blocked run through.
 
 The command holds `services/ml/artifacts/prospective/reports/.daily.lock` and the existing workflow lock. A second run exits instead of overlapping. Previous probability rows stay immutable. The same fixture, model version, policy, and scheduled kickoff is skipped. A changed kickoff inserts a new row and supersedes the previous active row for that policy.
 
@@ -38,6 +38,10 @@ Execution order:
 `matches_completed` is the change in stored league matches whose status is `FINISHED` between the health read before sync and the health read after it. `api_requests_made`, `fixtures_added`, and `fixtures_updated` come from the sync report. A missing count stays null.
 
 The summary distinguishes `synchronization.status` from `predictions.status`. Provider failures are labeled `api_rate_limit`, `footystats_authentication`, `provider_downtime`, or `database_connection` when the message identifies them. The process exits 2 for configuration or credentials, 1 for an operational block, and 0 when the run finishes, including a run with no eligible match.
+
+The top-level `status` is the execution lifecycle: `RUNNING` while the command is inside the lock, then exactly one of `COMPLETED`, `BLOCKED`, or `FAILED`. `report_state` is `intermediate` until that final value is written. A run that synchronizes successfully and then stops because the freshness gate refuses predictions is `BLOCKED`: synchronization stage `SUCCESS`, prediction stage `BLOCKED`. A failed provider call, a prediction exception, a configuration error, or an overlapping lock is `FAILED`. The final JSON file is replaced atomically. An in-progress snapshot is not left as the final report.
+
+`BLOCKED` means new probabilities were not stored because a safety check failed. It does not mean the provider call failed. The freshness section names the competitions, the timestamp source, and the age. When synchronization in the same run already succeeded, the next recommendation is to inspect those timestamps. It does not tell the operator to repeat `pnpm daily` solely to buy another provider request. A check that never called the provider can still recommend `pnpm daily` when the last complete synchronization is outside the window.
 
 The same summary includes `upcoming_prediction_opportunities`, `next_recommended_manual_run`, and `coupe_de_france`. The upcoming section lists the next ten scheduled target-league fixtures that have an instant kickoff, with the eligibility window `kickoff - 48 hours` through `kickoff - 6 hours`. Times are UTC and Europe/Warsaw. Postponed fixtures are listed separately and are not prediction targets. A finished, cancelled, or dateless fixture is counted in `excluded_counts` instead of being shown as a target. The recommendation says when a manual `pnpm daily` is useful. It does not start a timer, and one run does not cover fixtures whose windows open later.
 
@@ -75,7 +79,7 @@ The explicit order is:
 1. Check the current-season plan without calling FootyStats.
 2. Read ingestion health from the database.
 3. Synchronize the ongoing season only when you pass `--execute` to the sync command.
-4. Confirm the latest observation fetch is inside `stale_fetch_hours`.
+4. Confirm the last successful complete synchronization for each target league is inside `stale_fetch_hours`. The time of the last changed fixture is a separate clock and does not open the gate.
 5. Discover league fixtures whose kickoff is an instant.
 6. Build point-in-time features. Missing values stay null.
 7. Score `xgboost_c` and `elo`.
@@ -108,6 +112,28 @@ pnpm ml:prospective:refit
 ```
 
 `predict` without `--execute` does not write the ledger. `audit` and `health` do not rewrite predictions or results.
+
+## Freshness timestamps
+
+These clocks are not interchangeable:
+
+| Clock | Meaning |
+| --- | --- |
+| Provider request time | When this process started a league-matches fetch |
+| Validated response time | `fetchedAt` on a response that passed pagination and envelope checks |
+| Last successful complete synchronization | Checkpoint time after every required page was persisted and completion checks passed |
+| Last changed fixture or statistic | Last time a stored match state or statistic value changed |
+| First observed | `MatchObservation.firstObservedAt`, the insert clock of that state. It is not rewritten |
+| Provider publication time | `publishedAt` only when the provider supplied one. It is never copied from `fetchedAt` |
+| Historical provenance | `UNVERIFIED` when an older result has no observation or publication time. It is not current-season staleness |
+
+A competition is freshly checked when its current-season checkpoints for that provider season finish `COMPLETED`, even if zero fixtures were inserted or updated. The gate reads `lastSuccessfulCompleteSyncAt`. A changed-data timestamp can stay days older. That is expected when the provider returned the same scores and kickoffs.
+
+A response is not successful when it is empty, rejected, paginated incompletely, or ends in HTTP 429 or another provider error. Those attempts keep `FAILED` or `PARTIAL`. They do not replace the previous successful timestamps. `completedAt` on a failed checkpoint is only the time the attempt stopped. Cached payload bytes are not a new fetch unless this process validated a new response.
+
+`pnpm daily:check` is the safe dry run. It does not call FootyStats. `pnpm data:current:health` reads the same checkpoint clocks and does not call the provider either.
+
+If a later run is `BLOCKED` after `synchronization.status` is `succeeded`, compare `freshness.competitions` with `HistoricalImportCheckpoint` for season `2026/2027` and category `MATCHES`. Use `lastSuccessfulCompleteSyncAt` when the summary has it, otherwise `completedAt` only while `status` is `COMPLETED`. Do not treat `MAX(MatchObservation.fetchedAt)` as the synchronization time: an unchanged state fingerprint does not insert a new observation. A negative age of a few seconds is clock ordering around the workflow start. An age of hours in the future is clock skew and still blocks prediction.
 
 ## Recovery
 

@@ -3,6 +3,7 @@ import path from "node:path";
 import type { PrismaClient } from "@football-analytics/database";
 import type { CurrentSeasonConfig } from "./config.js";
 import { classifyFixtureChanges } from "./refresh.js";
+import { describeCompetitionSync, syncAgeHours, type SyncCheckpointView } from "./sync-state.js";
 
 export interface CurrentSeasonHealthReport {
   kind: "current_season_ingestion_health";
@@ -18,6 +19,19 @@ export interface CurrentSeasonHealthReport {
     postponedFixtures: number;
     cancelledFixtures: number;
     latestFetchedAt: string | null;
+    synchronization: {
+      competitionId: string | null;
+      competitionExternalId: string | null;
+      providerSeasonId: string | null;
+      attemptAt: string | null;
+      lastSuccessfulValidatedFetchAt: string | null;
+      lastSuccessfulCompleteSyncAt: string | null;
+      lastChangedDataAt: string | null;
+      requestCount: number | null;
+      completionState: string;
+      latestAttemptStatus: string | null;
+      error: string | null;
+    };
   }>;
   checkpoints: {
     ongoingCompleted: number;
@@ -57,6 +71,59 @@ export async function buildCurrentSeasonHealth(
     const name = match.season.competition.name;
     byLeague.set(name, [...(byLeague.get(name) ?? []), match]);
   }
+  const seasons = await prisma.season.findMany({
+    where: { name: config.season, competition: { name: { in: leagueNames } } },
+    select: { competition: { select: { id: true, name: true } } },
+  });
+  const competitionIds = new Map(seasons.map((season) => [season.competition.name, season.competition.id]));
+  const checkpointRows = await prisma.historicalImportCheckpoint.findMany({
+    where: { seasonName: config.season, competitionName: { in: leagueNames } },
+    select: {
+      competitionName: true,
+      competitionExternalId: true,
+      seasonExternalId: true,
+      category: true,
+      configFingerprint: true,
+      status: true,
+      startedAt: true,
+      completedAt: true,
+      pagesCompleted: true,
+      lastError: true,
+      summary: true,
+      attempts: {
+        orderBy: { startedAt: "desc" },
+        take: 20,
+        select: { status: true, startedAt: true, completedAt: true, pagesFetched: true, errorMessage: true },
+      },
+    },
+  });
+  const syncByCompetition = new Map<string, ReturnType<typeof describeCompetitionSync>>();
+  const rowsByCompetition = new Map<string, SyncCheckpointView[]>();
+  for (const row of checkpointRows) {
+    const view: SyncCheckpointView = {
+      competitionExternalId: row.competitionExternalId,
+      seasonExternalId: row.seasonExternalId,
+      category: row.category,
+      configFingerprint: row.configFingerprint,
+      status: row.status,
+      startedAt: row.startedAt?.toISOString() ?? null,
+      completedAt: row.completedAt?.toISOString() ?? null,
+      pagesCompleted: row.pagesCompleted,
+      lastError: row.lastError,
+      summary: asRecord(row.summary),
+      attempts: row.attempts.map((attempt) => ({
+        status: attempt.status,
+        startedAt: attempt.startedAt.toISOString(),
+        completedAt: attempt.completedAt?.toISOString() ?? null,
+        pagesFetched: attempt.pagesFetched,
+        errorMessage: attempt.errorMessage,
+      })),
+    };
+    rowsByCompetition.set(row.competitionName, [...(rowsByCompetition.get(row.competitionName) ?? []), view]);
+  }
+  for (const [name, rows] of rowsByCompetition) {
+    syncByCompetition.set(name, describeCompetitionSync(rows));
+  }
   const leagues = leagueNames.map((competition) => {
     const rows = byLeague.get(competition) ?? [];
     const byStatus: Record<string, number> = {};
@@ -87,6 +154,21 @@ export async function buildCurrentSeasonHealth(
       postponedFixtures,
       cancelledFixtures,
       latestFetchedAt: latest ? latest.toISOString() : null,
+      synchronization: {
+        competitionId: competitionIds.get(competition) ?? null,
+        ...syncByCompetition.get(competition) ?? {
+          competitionExternalId: null,
+          providerSeasonId: null,
+          attemptAt: null,
+          lastSuccessfulValidatedFetchAt: null,
+          lastSuccessfulCompleteSyncAt: null,
+          requestCount: null,
+          completionState: "MISSING",
+          latestAttemptStatus: null,
+          error: null,
+        },
+        lastChangedDataAt: latest ? latest.toISOString() : null,
+      },
     };
   });
   const checkpoints = await prisma.historicalImportCheckpoint.findMany({
@@ -100,10 +182,16 @@ export async function buildCurrentSeasonHealth(
   }
   const staleHours = 48;
   for (const league of leagues) {
-    if (league.latestFetchedAt === null) continue;
-    const age = now.getTime() - Date.parse(league.latestFetchedAt);
-    if (age > staleHours * 60 * 60 * 1000) {
-      warnings.push(`${league.competition} latest fetch is older than ${staleHours} hours.`);
+    const checkedAt = league.synchronization.lastSuccessfulCompleteSyncAt;
+    if (checkedAt === null) {
+      warnings.push(`${league.competition} has no successful complete synchronization.`);
+      continue;
+    }
+    const age = syncAgeHours(now, checkedAt);
+    if (age.anomaly === "clock_skew") {
+      warnings.push(`${league.competition} synchronization timestamp is ${Math.abs(age.ageHours).toFixed(1)} hours ahead of the health clock.`);
+    } else if (age.anomaly === null && age.ageHours > staleHours) {
+      warnings.push(`${league.competition} last successful synchronization is older than ${staleHours} hours.`);
     }
   }
   return {
@@ -127,6 +215,13 @@ export async function buildCurrentSeasonHealth(
     },
     warnings,
   };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return null;
 }
 
 export async function writeCurrentSeasonHealth(report: CurrentSeasonHealthReport, filePath: string): Promise<void> {

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -25,6 +25,7 @@ TARGET_LEAGUES = (
     "Ligue 1",
 )
 POLICY_NAME = "manual-daily-v1"
+CLOCK_ORDER_TOLERANCE_SECONDS = 120
 STEP_ORDER = (
     "check_configuration",
     "validate_credentials",
@@ -186,6 +187,28 @@ def horizon_eligibility(
     return True, "eligible"
 
 
+def freshness_age_hours(
+    reference: datetime,
+    observed: datetime,
+    *,
+    tolerance_seconds: float = CLOCK_ORDER_TOLERANCE_SECONDS,
+) -> dict[str, Any]:
+    """Age of a validated timestamp against one reference clock.
+
+    A timestamp a few seconds after the reference is the ordering of a sync
+    that finished after the workflow clock was captured. A larger future
+    timestamp is reported as clock skew and is not treated as fresh data.
+    """
+    if reference.tzinfo is None or observed.tzinfo is None:
+        raise ValueError("freshness timestamps must be timezone-aware")
+    delta = reference.astimezone(timezone.utc) - observed.astimezone(timezone.utc)
+    if delta >= timedelta(0):
+        return {"age_hours": delta.total_seconds() / 3600, "anomaly": None}
+    if delta >= timedelta(seconds=-tolerance_seconds):
+        return {"age_hours": 0.0, "anomaly": "within_clock_order_tolerance"}
+    return {"age_hours": delta.total_seconds() / 3600, "anomaly": "clock_skew"}
+
+
 def assess_league_freshness(
     health: Mapping[str, Any] | None,
     *,
@@ -193,41 +216,127 @@ def assess_league_freshness(
     stale_hours: float,
     competitions: list[str],
 ) -> dict[str, Any]:
+    if now.tzinfo is None:
+        raise ValueError("freshness reference time must be timezone-aware")
     if not isinstance(health, Mapping):
-        return {"status": "UNKNOWN", "warnings": ["Ingestion health is unavailable."], "age_hours": {}, "allows_prediction": False}
+        return _freshness_result("UNKNOWN", ["Ingestion health is unavailable."], {}, [], [], False, now)
     leagues = health.get("leagues")
     if not isinstance(leagues, list):
-        return {"status": "UNKNOWN", "warnings": ["Ingestion health has no league list."], "age_hours": {}, "allows_prediction": False}
+        return _freshness_result("UNKNOWN", ["Ingestion health has no league list."], {}, [], [], False, now)
     by_name = {row.get("competition"): row for row in leagues if isinstance(row, dict)}
     warnings: list[str] = []
     ages: dict[str, float] = {}
+    details: dict[str, dict[str, Any]] = {}
+    adjustments: list[dict[str, Any]] = []
+    anomalies: list[dict[str, Any]] = []
     blocks = False
     for name in competitions:
         row = by_name.get(name)
         if not isinstance(row, dict):
             warnings.append(f"{name} is absent from the ingestion health report.")
             blocks = True
+            details[name] = _competition_freshness(blocked=True, reason="absent")
             continue
-        fixtures = int(row.get("fixtures") or 0)
-        fetched = row.get("latestFetchedAt")
-        if fixtures == 0:
-            warnings.append(f"{name} has no stored fixtures.")
-            continue
-        parsed = _parse_time(fetched)
-        if parsed is None:
-            warnings.append(f"{name} has fixtures and no observation fetch.")
+        synchronization = row.get("synchronization") if isinstance(row.get("synchronization"), dict) else {}
+        changed_at = synchronization.get("lastChangedDataAt") or row.get("latestFetchedAt")
+        checked = _parse_time(synchronization.get("lastSuccessfulCompleteSyncAt"))
+        validated = _parse_time(synchronization.get("lastSuccessfulValidatedFetchAt"))
+        if checked is None:
+            warnings.append(
+                f"{name} has no successful complete synchronization. "
+                "A changed fixture observation is not a synchronization check."
+            )
             blocks = True
+            details[name] = _competition_freshness(
+                blocked=True,
+                reason="missing_complete_synchronization",
+                changed_data_at=changed_at if isinstance(changed_at, str) else None,
+                validated_fetch_at=None if validated is None else validated.isoformat(),
+            )
             continue
-        age = (now - parsed).total_seconds() / 3600
+        measured = freshness_age_hours(now, checked)
+        age = float(measured["age_hours"])
         ages[name] = age
-        if age > stale_hours:
-            warnings.append(f"{name} latest fetch is {age:.1f} hours old.")
+        anomaly = measured["anomaly"]
+        detail = _competition_freshness(
+            blocked=False,
+            reason="recent",
+            timestamp=checked.isoformat(),
+            timestamp_source="last_successful_complete_sync",
+            age_hours=age,
+            validated_fetch_at=None if validated is None else validated.isoformat(),
+            changed_data_at=changed_at if isinstance(changed_at, str) else None,
+            completion_state=synchronization.get("completionState"),
+        )
+        if anomaly == "within_clock_order_tolerance":
+            adjustments.append({"competition": name, "anomaly": anomaly, "timestamp": checked.isoformat()})
+        elif anomaly == "clock_skew":
+            warnings.append(
+                f"{name} synchronization timestamp {checked.isoformat()} is {abs(age):.1f} hours ahead of the reference clock."
+            )
+            anomalies.append({"competition": name, "anomaly": anomaly, "age_hours": age, "timestamp": checked.isoformat()})
+            detail["blocked"] = True
+            detail["reason"] = "clock_skew"
             blocks = True
+        elif age > stale_hours:
+            warnings.append(
+                f"{name} last successful complete synchronization is {age:.1f} hours old ({checked.isoformat()})."
+            )
+            detail["blocked"] = True
+            detail["reason"] = "stale_complete_synchronization"
+            blocks = True
+        if int(row.get("fixtures") or 0) == 0:
+            warnings.append(f"{name} has no stored fixtures.")
+            detail["blocked"] = True
+            detail["reason"] = "missing_current_season_fixtures"
+            blocks = True
+        details[name] = detail
+    return _freshness_result(
+        "BLOCKED" if blocks else "RECENT",
+        warnings,
+        ages,
+        adjustments,
+        anomalies,
+        not blocks,
+        now,
+        details,
+    )
+
+
+def _competition_freshness(**fields: Any) -> dict[str, Any]:
+    detail = {
+        "blocked": False,
+        "reason": None,
+        "timestamp": None,
+        "timestamp_source": None,
+        "age_hours": None,
+        "validated_fetch_at": None,
+        "changed_data_at": None,
+        "completion_state": None,
+    }
+    detail.update(fields)
+    return detail
+
+
+def _freshness_result(
+    status: str,
+    warnings: list[str],
+    ages: dict[str, float],
+    adjustments: list[dict[str, Any]],
+    anomalies: list[dict[str, Any]],
+    allows: bool,
+    now: datetime,
+    competitions: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     return {
-        "status": "BLOCKED" if blocks else "RECENT",
+        "status": status,
         "warnings": warnings,
         "age_hours": ages,
-        "allows_prediction": not blocks,
+        "clock_adjustments": adjustments,
+        "anomalies": anomalies,
+        "allows_prediction": allows,
+        "reference_time": now.astimezone(timezone.utc).isoformat(),
+        "competitions": competitions or {},
     }
 
 
@@ -354,6 +463,7 @@ def run_manual_daily(
     workflow_lock_path: Path,
     artifacts_missing: list[str],
     secret_values: list[str] | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> DailyResult:
     secrets = [value for value in (secret_values or []) if value]
     steps: list[str] = []
@@ -372,19 +482,27 @@ def run_manual_daily(
                 summary["status"] = "overlap"
                 _finish(summary, steps)
                 return DailyResult(1, summary, steps)
-            return _run_locked(
-                config=config,
-                current_season=current_season,
-                execute=execute,
-                env=env,
-                now=now,
-                dependencies=dependencies,
-                artifacts_missing=artifacts_missing,
-                secrets=secrets,
-                steps=steps,
-                errors=errors,
-                summary=summary,
-            )
+            try:
+                return _run_locked(
+                    config=config,
+                    current_season=current_season,
+                    execute=execute,
+                    env=env,
+                    now=now,
+                    dependencies=dependencies,
+                    artifacts_missing=artifacts_missing,
+                    secrets=secrets,
+                    steps=steps,
+                    errors=errors,
+                    summary=summary,
+                    clock=clock or (lambda: now),
+                )
+            except Exception as error:  # noqa: BLE001 - a final report must not stay RUNNING
+                message = redact_text(str(error), secrets)
+                summary["operational_errors"].append({"kind": classify_operational_error(message), "message": message})
+                summary["status"] = "failed"
+                _finish(summary, steps)
+                return DailyResult(1, _redact_summary(summary, secrets), steps)
 
 
 def _run_locked(
@@ -400,6 +518,7 @@ def _run_locked(
     steps: list[str],
     errors: list[dict[str, str]],
     summary: dict[str, Any],
+    clock: Callable[[], datetime],
 ) -> DailyResult:
     steps.append("check_configuration")
     config_errors = validate_manual_daily_config(config, current_season)
@@ -470,13 +589,13 @@ def _run_locked(
                 summary=summary,
                 steps=steps,
                 errors=errors,
-                dependencies=dependencies,
-                now=now,
-                section=section,
-                before_finished=before_finished,
-                secrets=secrets,
-                allow_prediction=False,
-            )
+        dependencies=dependencies,
+        section=section,
+        before_finished=before_finished,
+        secrets=secrets,
+        allow_prediction=False,
+        clock=clock,
+    )
             return DailyResult(1, _redact_summary(summary, secrets), steps)
     else:
         summary["synchronization"] = {"status": "skipped_dry_run", "exit_code": None, "provider_called": False}
@@ -489,11 +608,11 @@ def _run_locked(
         steps=steps,
         errors=errors,
         dependencies=dependencies,
-        now=now,
         section=section,
         before_finished=before_finished,
         secrets=secrets,
         allow_prediction=execute,
+        clock=clock,
     )
     blocked = summary["predictions"]["status"]
     if blocked == "blocked_health":
@@ -522,6 +641,7 @@ def _run_locked(
     _apply_prediction(summary, prediction, execute)
     _evaluate_existing(summary, steps, dependencies, execute=execute)
     if summary["predictions"]["failures"]:
+        summary["status"] = "failed"
         _finish(summary, steps)
         return DailyResult(1, _redact_summary(summary, secrets), steps)
     summary["status"] = "completed"
@@ -535,11 +655,11 @@ def _record_health_and_stop(
     steps: list[str],
     errors: list[dict[str, str]],
     dependencies: DailyDependencies,
-    now: datetime,
     section: Mapping[str, Any],
     before_finished: int | None,
     secrets: list[str],
     allow_prediction: bool,
+    clock: Callable[[], datetime],
 ) -> int:
     del secrets
     steps.append("check_ingestion_health")
@@ -555,9 +675,12 @@ def _record_health_and_stop(
     else:
         summary["matches_completed"] = None
     steps.append("check_prediction_freshness")
+    reference = clock()
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
     freshness = assess_league_freshness(
         health.payload,
-        now=now,
+        now=reference,
         stale_hours=float(section["stale_fetch_hours"]),
         competitions=[str(name) for name in section["target_competitions"]],
     )
@@ -591,6 +714,7 @@ def _evaluate_existing(summary: dict[str, Any], steps: list[str], dependencies: 
         summary["evaluation"] = None
         summary["operational_errors"].append({"kind": "operational", "message": str(error)})
         steps.append("generate_monitoring_reports")
+        _write_monitoring(summary, dependencies)
         return
     summary["evaluation"] = _public_evaluation(report)
     summary["outcomes_evaluated"] = report.get("completed_comparison_matches")
@@ -599,8 +723,13 @@ def _evaluate_existing(summary: dict[str, Any], steps: list[str], dependencies: 
         summary["xgboost_log_loss"] = _model_log_loss(comparison.get("xgboost_c"))
         summary["elo_log_loss"] = _model_log_loss(comparison.get("elo"))
     steps.append("generate_monitoring_reports")
+    _write_monitoring(summary, dependencies)
+
+
+def _write_monitoring(summary: dict[str, Any], dependencies: DailyDependencies) -> None:
+    """Persist monitoring for an execute run, including one that stops before new predictions."""
     try:
-        summary["monitoring"] = dependencies.monitor(execute)
+        summary["monitoring"] = dependencies.monitor(summary.get("mode") == "execute")
     except Exception as error:  # noqa: BLE001
         summary["operational_errors"].append({"kind": "operational", "message": str(error)})
 
@@ -693,7 +822,10 @@ def _empty_summary(execute: bool, now: datetime) -> dict[str, Any]:
         "automatic_tuning": False,
         "automatic_promotion": False,
         "shadow_inference": False,
-        "status": "running",
+        "status": "RUNNING",
+        "status_detail": None,
+        "report_state": "intermediate",
+        "stages": {"synchronization": "NOT_RUN", "prediction": "NOT_RUN"},
         "credentials": {},
         "configuration_errors": [],
         "competitions_synchronized": [],
@@ -733,6 +865,55 @@ def _finish(summary: dict[str, Any], steps: list[str]) -> None:
     if "print_summary" not in steps:
         steps.append("print_summary")
     summary["steps"] = list(steps)
+    _seal(summary)
+
+
+def _seal(summary: dict[str, Any]) -> None:
+    """Replace the in-progress status with one terminal lifecycle value."""
+    if summary.get("report_state") == "final":
+        return
+    sync_status = (summary.get("synchronization") or {}).get("status") if isinstance(summary.get("synchronization"), dict) else None
+    if sync_status == "succeeded":
+        sync_stage = "SUCCESS"
+    elif sync_status == "failed":
+        sync_stage = "FAILED"
+    elif sync_status == "skipped_dry_run":
+        sync_stage = "SKIPPED"
+    else:
+        sync_stage = "NOT_RUN"
+    prediction_status = (summary.get("predictions") or {}).get("status") if isinstance(summary.get("predictions"), dict) else None
+    if prediction_status in {
+        "blocked_stale_data",
+        "blocked_health",
+        "blocked_missing_artifacts",
+        "blocked_synchronization_failed",
+    }:
+        prediction_stage = "BLOCKED"
+    elif prediction_status == "failed":
+        prediction_stage = "FAILED"
+    elif prediction_status in {"generated", "unchanged", "none_eligible"}:
+        prediction_stage = "COMPLETED"
+    elif prediction_status == "skipped_dry_run":
+        prediction_stage = "SKIPPED"
+    else:
+        prediction_stage = "NOT_RUN"
+    current = str(summary.get("status") or "")
+    if current in {"overlap", "configuration_error", "credentials_rejected", "failed"}:
+        lifecycle = "FAILED"
+        detail = current
+    elif sync_stage == "FAILED" or prediction_stage == "FAILED":
+        lifecycle = "FAILED"
+        detail = str(prediction_status or sync_status or "failed")
+    elif prediction_stage == "BLOCKED" and summary.get("mode") == "execute":
+        lifecycle = "BLOCKED"
+        detail = str(prediction_status)
+    else:
+        lifecycle = "COMPLETED"
+        detail = str(prediction_status or "completed")
+    summary["stages"] = {"synchronization": sync_stage, "prediction": prediction_stage}
+    summary["status"] = lifecycle
+    summary["status_detail"] = detail
+    summary["report_state"] = "final"
 
 
 def _redact_summary(summary: dict[str, Any], secrets: list[str]) -> dict[str, Any]:
