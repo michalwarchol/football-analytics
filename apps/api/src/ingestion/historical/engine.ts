@@ -349,6 +349,8 @@ async function importSeason(
     });
     const persisted = await persistNormalizedDataset(prisma, dataset);
     const recordsPersisted = await countSeasonMatches(prisma, dataSourceId, target.seasonExternalId);
+    const fixturesInserted = persisted.insertedRecords;
+    const fixturesUpdated = persisted.updatedRecords;
     const decision = decideCompletion({
       pagesFetched: fetched.pages,
       pagesExpected: fetched.pagesExpected,
@@ -375,13 +377,20 @@ async function importSeason(
         pagesExpected: fetched.pagesExpected,
         providerTotalResults: fetched.providerTotalResults,
         recordsPersisted,
+        fixturesInserted,
+        fixturesUpdated,
+        dataChanged: fixturesInserted + fixturesUpdated > 0,
+        providerRequests: fetched.pages,
+        ...(decision.status === "COMPLETED"
+          ? { validatedFetchAt: fetched.fetchedAt }
+          : { attemptedFetchAt: fetched.fetchedAt }),
       },
     });
     return {
       result: seasonResult(base, decision.status, decision.message ?? "Season persisted.", {
         providerRequests: fetched.pages,
-        fixturesInserted: persisted.insertedRecords,
-        fixturesUpdated: persisted.updatedRecords,
+        fixturesInserted,
+        fixturesUpdated,
         finishedMatchesInPayload: dataset.matches.filter((match) => match.status === "FINISHED").length,
       }),
       stop: null,

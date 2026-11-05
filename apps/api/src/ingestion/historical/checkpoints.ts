@@ -75,6 +75,12 @@ export async function markCheckpointRunning(prisma: PrismaClient, key: Checkpoin
   return toState(updated);
 }
 
+const PRESERVED_SYNC_KEYS = [
+  "lastSuccessfulValidatedFetchAt",
+  "lastSuccessfulCompleteSyncAt",
+  "lastChangedDataAt",
+] as const;
+
 export async function finishCheckpoint(
   prisma: PrismaClient,
   checkpointId: string,
@@ -88,7 +94,12 @@ export async function finishCheckpoint(
     summary: Record<string, unknown>;
   },
 ): Promise<void> {
+  const existing = await prisma.historicalImportCheckpoint.findUniqueOrThrow({
+    where: { id: checkpointId },
+    select: { summary: true },
+  });
   const completedAt = new Date();
+  const summary = mergeSyncSummary(asRecord(existing.summary), input.summary, input.status, completedAt, input.pagesCompleted);
   await prisma.historicalImportCheckpoint.update({
     where: { id: checkpointId },
     data: {
@@ -99,7 +110,7 @@ export async function finishCheckpoint(
       providerTotalResults: input.providerTotalResults,
       lastError: input.lastError,
       completedAt,
-      summary: input.summary as Prisma.InputJsonValue,
+      summary: summary as Prisma.InputJsonValue,
     },
   });
   const attempt = await prisma.historicalImportAttempt.findFirst({
@@ -115,10 +126,58 @@ export async function finishCheckpoint(
         pagesFetched: input.pagesCompleted,
         recordsPersisted: input.recordsPersisted,
         errorMessage: input.lastError,
-        summary: input.summary as Prisma.InputJsonValue,
+        summary: summary as Prisma.InputJsonValue,
       },
     });
   }
+}
+
+function mergeSyncSummary(
+  previous: Record<string, unknown>,
+  incoming: Record<string, unknown>,
+  status: "PARTIAL" | "COMPLETED" | "FAILED",
+  completedAt: Date,
+  pagesCompleted: number,
+): Record<string, unknown> {
+  const summary: Record<string, unknown> = { ...previous, ...incoming, completionState: status };
+  if (status !== "COMPLETED") {
+    for (const key of PRESERVED_SYNC_KEYS) {
+      if (key in previous) {
+        summary[key] = previous[key];
+      } else {
+        delete summary[key];
+      }
+    }
+    return summary;
+  }
+  summary.lastSuccessfulCompleteSyncAt = completedAt.toISOString();
+  summary.requestCount = pagesCompleted;
+  if (typeof incoming.validatedFetchAt === "string") {
+    summary.lastSuccessfulValidatedFetchAt = incoming.validatedFetchAt;
+  }
+  const inserted = countOrZero(incoming.fixturesInserted);
+  const updated = countOrZero(incoming.fixturesUpdated);
+  const changed = incoming.dataChanged === true || inserted + updated > 0;
+  if (changed) {
+    summary.lastChangedDataAt =
+      typeof incoming.validatedFetchAt === "string" ? incoming.validatedFetchAt : completedAt.toISOString();
+  } else if ("lastChangedDataAt" in previous) {
+    summary.lastChangedDataAt = previous.lastChangedDataAt;
+  } else {
+    delete summary.lastChangedDataAt;
+  }
+  return summary;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function countOrZero(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function toState(row: Awaited<ReturnType<CheckpointDelegate["findFirstOrThrow"]>>): CheckpointState {

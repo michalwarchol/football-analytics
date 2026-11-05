@@ -65,18 +65,35 @@ def _season() -> dict:
     return {"provider": "footystats", "season": "2026/2027", "minIntervalMs": 350}
 
 
-def _health(finished: int, fetched: str = "2026-11-03T11:00:00+00:00") -> CommandOutput:
+def _synchronization(fetched: str, *, completion_state: str = "COMPLETED") -> dict:
+    return {
+        "competitionId": "competition",
+        "competitionExternalId": "external",
+        "providerSeasonId": "season",
+        "attemptAt": fetched,
+        "lastSuccessfulValidatedFetchAt": fetched,
+        "lastSuccessfulCompleteSyncAt": fetched if completion_state == "COMPLETED" else None,
+        "lastChangedDataAt": fetched,
+        "requestCount": 1,
+        "completionState": completion_state,
+        "latestAttemptStatus": completion_state,
+        "error": None if completion_state == "COMPLETED" else "provider request failed",
+    }
+
+
+def _health(finished: int, fetched: str = "2026-11-03T11:00:00+00:00", *, fixtures: int = 20) -> CommandOutput:
     return CommandOutput(
         0,
         {
             "leagues": [
-            {
-                "competition": name,
-                "fixtures": 20,
-                "byStatus": {"FINISHED": finished if name == "Premier League" else 0, "SCHEDULED": 4},
-                "latestFetchedAt": fetched,
-            }
-            for name in LEAGUES
+                {
+                    "competition": name,
+                    "fixtures": fixtures,
+                    "byStatus": {"FINISHED": finished if name == "Premier League" else 0, "SCHEDULED": 4},
+                    "latestFetchedAt": fetched,
+                    "synchronization": _synchronization(fetched),
+                }
+                for name in LEAGUES
             ]
         },
     )
@@ -650,5 +667,7 @@ def test_daily_lock_rejects_a_second_run(tmp_path: Path):
         release.set()
         process.join(5)
     assert result.exit_code == 1
-    assert result.summary["status"] == "overlap"
+    assert result.summary["status"] == "FAILED"
+    assert result.summary["status_detail"] == "overlap"
+    assert result.summary["report_state"] == "final"
     assert result.steps == ["print_summary"]
