@@ -31,6 +31,12 @@ const currentSeasonSchema = z
     maxRetries: z.number().int().min(1).max(8),
     leagueManifest: z.string().trim().min(1),
     cupManifest: z.string().trim().min(1),
+    playerIngestion: z
+      .object({
+        enabled: z.boolean(),
+      })
+      .strict()
+      .default({ enabled: false }),
   })
   .strict();
 
@@ -43,7 +49,9 @@ export function parseCurrentSeasonConfig(input: unknown): CurrentSeasonConfig {
     throw new Error(`Current-season configuration is invalid: ${details}`);
   }
   if (parsed.data.includePlayerStatistics) {
-    throw new Error("Current-season player statistics are not implemented. Set includePlayerStatistics to false.");
+    throw new Error(
+      "includePlayerStatistics stays false on the match sync. Player requests use config/player-ingestion.json and pnpm data:players:sync --execute.",
+    );
   }
   return parsed.data;
 }

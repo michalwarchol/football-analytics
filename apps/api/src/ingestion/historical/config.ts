@@ -57,7 +57,13 @@ export interface HistoricalImportConfig {
   maxRetries: number;
 }
 
-export type HistoricalDataCategory = "MATCHES" | "MATCH_STATISTICS" | "TEAM_STATISTICS" | "ODDS" | "PLAYER_STATISTICS";
+export type HistoricalDataCategory =
+  | "MATCHES"
+  | "MATCH_STATISTICS"
+  | "TEAM_STATISTICS"
+  | "ODDS"
+  | "PLAYER_STATISTICS"
+  | "MATCH_LINEUPS";
 
 export function parseHistoricalImportConfig(input: unknown): HistoricalImportConfig {
   const parsed = historicalImportSchema.safeParse(input);

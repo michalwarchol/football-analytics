@@ -166,7 +166,7 @@ export async function buildImportPlan(
     estimatedLeagueMatchRequests: seasons.reduce((sum, season) => sum + season.requests, 0),
     estimateBasis: ESTIMATE_BASIS,
     blocked: input.config.includePlayerStatistics
-      ? "includePlayerStatistics is true, but /league-players ingestion is not implemented. No player endpoint will be called."
+      ? "includePlayerStatistics does not call /league-players from the match backfill. Use pnpm data:players:plan and pnpm data:players:sync --execute."
       : null,
   };
 }

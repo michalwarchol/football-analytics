@@ -24,9 +24,14 @@ model DataSource {
   oddsSnapshots          OddsSnapshot[]
   teamSnapshots          TeamStatisticsSnapshot[]
   availability           PlayerAvailability[]
-  matchStatistics        MatchStatistics[]
-  playerMatchStatistics  PlayerMatchStatistics[]
-  matchObservations      MatchObservation[]
+  matchStatistics         MatchStatistics[]
+  playerMatchStatistics   PlayerMatchStatistics[]
+  matchObservations       MatchObservation[]
+  playerMemberships       PlayerTeamMembership[]
+  playerSeasonStatistics  PlayerSeasonStatistics[]
+  playerStatisticSnapshots PlayerStatisticsSnapshot[]
+  playerObservations      PlayerDataObservation[]
+  playerIdentityReviews   PlayerIdentityReview[]
 
   @@index([identifier])
 }
@@ -93,9 +98,12 @@ model Season {
   updatedAt     DateTime  @updatedAt @db.Timestamptz(6)
 
   competition   Competition              @relation(fields: [competitionId], references: [id], onDelete: Restrict)
-  matches       Match[]
-  teamSnapshots TeamStatisticsSnapshot[]
-  mappings      ProviderEntityMapping[]
+  matches                  Match[]
+  teamSnapshots            TeamStatisticsSnapshot[]
+  mappings                 ProviderEntityMapping[]
+  playerMemberships        PlayerTeamMembership[]
+  playerSeasonStatistics   PlayerSeasonStatistics[]
+  playerStatisticSnapshots PlayerStatisticsSnapshot[]
 
   @@unique([competitionId, name])
   @@index([competitionId])
@@ -127,6 +135,7 @@ model Team {
   snapshots         TeamStatisticsSnapshot[]
   availability      PlayerAvailability[]
   mappings          ProviderEntityMapping[]
+  playerMemberships PlayerTeamMembership[]
 
   @@index([name])
   @@index([country])
@@ -141,9 +150,14 @@ model Player {
   createdAt   DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt   DateTime  @updatedAt @db.Timestamptz(6)
 
-  matchStatistics PlayerMatchStatistics[]
-  availability    PlayerAvailability[]
-  mappings        ProviderEntityMapping[]
+  matchStatistics    PlayerMatchStatistics[]
+  availability       PlayerAvailability[]
+  mappings           ProviderEntityMapping[]
+  memberships        PlayerTeamMembership[]
+  seasonStatistics   PlayerSeasonStatistics[]
+  statisticSnapshots PlayerStatisticsSnapshot[]
+  observations       PlayerDataObservation[]
+  identityReviews    PlayerIdentityReview[]
 
   @@index([name])
 }
@@ -261,10 +275,20 @@ model PlayerMatchStatistics {
   assists           Int?
   shots             Int?
   expectedGoals     Decimal? @db.Decimal(8, 4)
-  expectedAssists   Decimal? @db.Decimal(8, 4)
-  additionalMetrics Json?
-  createdAt         DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+  expectedAssists        Decimal?              @db.Decimal(8, 4)
+  yellowCards            Int?
+  redCards               Int?
+  lineupRole             LineupRole?
+  lineupClassification   LineupClassification?
+  substitutedInMinute    Int?
+  substitutedOutMinute   Int?
+  /// Null when the provider did not say when the lineup was published.
+  lineupPublishedAt      DateTime?             @db.Timestamptz(6)
+  /// Clock time when this application first stored lineup information. It is not backdated.
+  lineupFirstObservedAt  DateTime?             @db.Timestamptz(6)
+  additionalMetrics      Json?
+  createdAt              DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime              @updatedAt @db.Timestamptz(6)
 
   player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
   match      Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
@@ -375,9 +399,15 @@ model PlayerAvailability {
   reason       String?
   effectiveFrom DateTime          @db.Timestamptz(6)
   effectiveTo   DateTime?         @db.Timestamptz(6)
-  observedAt    DateTime          @db.Timestamptz(6)
-  dataSourceId  String            @db.Uuid
-  createdAt     DateTime          @default(now()) @db.Timestamptz(6)
+  observedAt     DateTime             @db.Timestamptz(6)
+  /// Provider wording. Null when the source did not supply a status string.
+  providerStatus String?
+  /// Null when the provider did not supply a publication time. Never copied from observedAt.
+  publishedAt    DateTime?            @db.Timestamptz(6)
+  evidence       AvailabilityEvidence @default(UNKNOWN)
+  sourceEndpoint String?
+  dataSourceId   String               @db.Uuid
+  createdAt      DateTime             @default(now()) @db.Timestamptz(6)
 
   player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
   team       Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
@@ -479,7 +509,8 @@ model DataIngestionRun {
   createdAt        DateTime        @default(now()) @db.Timestamptz(6)
   updatedAt        DateTime        @updatedAt @db.Timestamptz(6)
 
-  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  dataSource          DataSource               @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  playerObservations  PlayerDataObservation[]
 
   @@index([dataSourceId, startedAt])
   @@index([status])
@@ -503,6 +534,7 @@ enum HistoricalImportCategory {
   TEAM_STATISTICS
   ODDS
   PLAYER_STATISTICS
+  MATCH_LINEUPS
 }
 
 model HistoricalImportCheckpoint {
@@ -705,4 +737,205 @@ model ProspectiveOutcome {
   match Match @relation(fields: [matchId], references: [id], onDelete: Restrict)
 
   @@index([eligible, status])
+}
+
+/// How a player is associated with a club. CONTRACT is used only when the provider says so.
+/// The primary club id is UNKNOWN, not a guessed contract. A loan uses the provider's second club id.
+enum PlayerMembershipKind {
+  CONTRACT
+  LOAN
+  UNKNOWN
+}
+
+enum PlayerResolutionStatus {
+  MAPPED
+  UNRESOLVED
+  AMBIGUOUS
+}
+
+/// What a stored player-statistic bundle is allowed to mean.
+/// VERIFIED_HISTORICAL_SNAPSHOT requires a provider publication time. The importer does not invent one.
+/// RECONSTRUCTED_HISTORICAL_SNAPSHOT is a max_time response whose contemporaneous publication was not proven.
+enum PlayerSnapshotProvenance {
+  VERIFIED_HISTORICAL_SNAPSHOT
+  RECONSTRUCTED_HISTORICAL_SNAPSHOT
+  CURRENT_OBSERVATION
+  UNKNOWN_PROVENANCE
+}
+
+enum LineupRole {
+  STARTER
+  BENCH
+  UNKNOWN
+}
+
+enum LineupClassification {
+  CONFIRMED_LINEUP
+  HISTORICAL_LINEUP
+  PREDICTED_LINEUP
+  UNKNOWN_LINEUP
+}
+
+enum AvailabilityEvidence {
+  PROVIDER_STATUS
+  UNKNOWN
+}
+
+/// One club association. Missing boundaries stay null. A later response must not delete this row.
+model PlayerTeamMembership {
+  id               String                 @id @default(uuid()) @db.Uuid
+  playerId         String                 @db.Uuid
+  teamId           String?                @db.Uuid
+  seasonId         String                 @db.Uuid
+  dataSourceId     String                 @db.Uuid
+  membershipKind   PlayerMembershipKind
+  resolutionStatus PlayerResolutionStatus
+  externalTeamId   String
+  observedTeamName String?
+  validFrom        DateTime?              @db.Timestamptz(6)
+  validTo          DateTime?              @db.Timestamptz(6)
+  boundariesKnown  Boolean
+  firstObservedAt  DateTime               @db.Timestamptz(6)
+  fetchedAt        DateTime               @db.Timestamptz(6)
+  publishedAt      DateTime?              @db.Timestamptz(6)
+  createdAt        DateTime               @default(now()) @db.Timestamptz(6)
+
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  team       Team?      @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  season     Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, seasonId, dataSourceId, externalTeamId, membershipKind], map: "PlayerTeamMembership_identity")
+  @@index([teamId])
+  @@index([resolutionStatus])
+  @@index([seasonId])
+}
+
+/// One observed season-total bundle. A new fingerprint is a new row. Values are not updated in place.
+model PlayerSeasonStatistics {
+  id                    String                    @id @default(uuid()) @db.Uuid
+  playerId              String                    @db.Uuid
+  seasonId              String                    @db.Uuid
+  teamId                String?                   @db.Uuid
+  dataSourceId          String                    @db.Uuid
+  teamKey               String
+  appearances           Int?
+  starts                Int?
+  minutesPlayed         Int?
+  minutesHome           Int?
+  minutesAway           Int?
+  substitutionsOn       Int?
+  substitutionsOff      Int?
+  goals                 Int?
+  assists               Int?
+  expectedGoals         Decimal?                  @db.Decimal(8, 4)
+  expectedAssists       Decimal?                  @db.Decimal(8, 4)
+  shots                 Int?
+  shotsOnTarget         Int?
+  keyPasses             Int?
+  tackles               Int?
+  interceptions         Int?
+  blocks                Int?
+  clearances            Int?
+  yellowCards           Int?
+  redCards              Int?
+  goalsConceded         Int?
+  cleanSheets           Int?
+  saves                 Int?
+  savePercentage        Decimal?                  @db.Decimal(8, 4)
+  goalsPrevented        Decimal?                  @db.Decimal(8, 4)
+  lastMatchAt           DateTime?                 @db.Timestamptz(6)
+  additionalMetrics     Json?                     @db.JsonB
+  provenance            PlayerSnapshotProvenance
+  sourceEndpoint        String
+  publishedAt           DateTime?                 @db.Timestamptz(6)
+  fetchedAt             DateTime                  @db.Timestamptz(6)
+  firstObservedAt       DateTime                  @db.Timestamptz(6)
+  rawChecksum           String
+  normalizedFingerprint String
+  importRunId           String?                   @db.Uuid
+  createdAt             DateTime                  @default(now()) @db.Timestamptz(6)
+
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  season     Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, seasonId, dataSourceId, teamKey, normalizedFingerprint], map: "PlayerSeasonStatistics_observation")
+  @@index([seasonId, provenance])
+  @@index([playerId, firstObservedAt])
+}
+
+/// Insert-only cumulative snapshot. `asOf` is the requested cutoff when one was sent. It is not a publication time.
+model PlayerStatisticsSnapshot {
+  id                    String                    @id @default(uuid()) @db.Uuid
+  playerId              String                    @db.Uuid
+  seasonId              String                    @db.Uuid
+  dataSourceId          String                    @db.Uuid
+  teamKey               String
+  asOf                  DateTime?                 @db.Timestamptz(6)
+  cutoffKey             String                    @default("")
+  publishedAt           DateTime?                 @db.Timestamptz(6)
+  fetchedAt             DateTime                  @db.Timestamptz(6)
+  firstObservedAt       DateTime                  @db.Timestamptz(6)
+  provenance            PlayerSnapshotProvenance
+  sourceEndpoint        String
+  statistics            Json                      @db.JsonB
+  rawChecksum           String
+  normalizedFingerprint String
+  importRunId           String?                   @db.Uuid
+  createdAt             DateTime                  @default(now()) @db.Timestamptz(6)
+
+  player     Player     @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  season     Season     @relation(fields: [seasonId], references: [id], onDelete: Restrict)
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+
+  @@unique([playerId, seasonId, dataSourceId, teamKey, provenance, cutoffKey, normalizedFingerprint], map: "PlayerStatisticsSnapshot_observation")
+  @@index([playerId, asOf])
+  @@index([provenance])
+}
+
+/// Immutable provider observation. The same raw checksum does not create a second row and does not move firstObservedAt.
+model PlayerDataObservation {
+  id                    String    @id @default(uuid()) @db.Uuid
+  dataSourceId          String    @db.Uuid
+  playerId              String?   @db.Uuid
+  externalPlayerId      String
+  seasonExternalId      String
+  endpoint              String
+  requestParameters     Json      @db.JsonB
+  fetchedAt             DateTime  @db.Timestamptz(6)
+  firstObservedAt       DateTime  @db.Timestamptz(6)
+  publishedAt           DateTime? @db.Timestamptz(6)
+  requestedCutoff       DateTime? @db.Timestamptz(6)
+  rawChecksum           String
+  normalizedFingerprint String
+  importRunId           String?   @db.Uuid
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+
+  dataSource DataSource        @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  player     Player?           @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  importRun  DataIngestionRun? @relation(fields: [importRunId], references: [id], onDelete: Restrict)
+
+  @@unique([dataSourceId, endpoint, externalPlayerId, seasonExternalId, rawChecksum], map: "PlayerDataObservation_dedupe")
+  @@index([externalPlayerId])
+  @@index([firstObservedAt])
+}
+
+/// A name collision or an unmapped provider id. This row does not merge two players.
+model PlayerIdentityReview {
+  id               String                 @id @default(uuid()) @db.Uuid
+  dataSourceId     String                 @db.Uuid
+  externalPlayerId String
+  observedName     String
+  candidatePlayerId String?               @db.Uuid
+  status           PlayerResolutionStatus
+  reason           String
+  createdAt        DateTime               @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime               @updatedAt @db.Timestamptz(6)
+
+  dataSource DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Restrict)
+  candidate  Player?    @relation(fields: [candidatePlayerId], references: [id], onDelete: Restrict)
+
+  @@unique([dataSourceId, externalPlayerId, reason], map: "PlayerIdentityReview_reason")
+  @@index([status])
 }

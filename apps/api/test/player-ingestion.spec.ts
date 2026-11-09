@@ -1,0 +1,616 @@
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { createPrismaClient } from "@football-analytics/database";
+import { FootyStatsClient, ProviderRequestError } from "../src/ingestion/footystats/client.js";
+import { commandArgs } from "../src/cli/historical-commands.js";
+import { mapAvailabilityStatus } from "../src/ingestion/players/availability.js";
+import { estimatePlayerRequests, RECOMMENDED_FIRST_IMPORT } from "../src/ingestion/players/budget.js";
+import { parsePlayerIngestionConfig, playerSyncPermitted, readPlayerIngestionConfig } from "../src/ingestion/players/config.js";
+import { runPlayerImport, type LeaguePlayerPage, type PlayerPageSource } from "../src/ingestion/players/import.js";
+import { parseMatchLineup } from "../src/ingestion/players/lineups.js";
+import { normalizeLeaguePlayer, normalizePlayerName } from "../src/ingestion/players/normalize.js";
+import { buildPlayerPlan } from "../src/ingestion/players/plan.js";
+import { classifyPlayerProvenance, playerSnapshotUsableBeforeCutoff } from "../src/ingestion/players/provenance.js";
+import { assessPlayerQuality } from "../src/ingestion/players/quality.js";
+import { buildPlayerCoverage, renderPlayerCoverageMarkdown } from "../src/ingestion/players/report.js";
+import { loadIdentityIndex, persistLeaguePlayerPage, persistParsedLineup } from "../src/ingestion/players/store.js";
+import path from "node:path";
+
+const prisma = createPrismaClient();
+const root = path.resolve(import.meta.dirname, "../../..");
+
+beforeEach(async () => {
+  await prisma.$executeRawUnsafe(`
+    TRUNCATE TABLE
+      "ProspectiveOutcome",
+      "ProspectivePrediction",
+      "DeployedModel",
+      "HistoricalImportAttempt",
+      "HistoricalImportCheckpoint",
+      "PlayerIdentityReview",
+      "PlayerDataObservation",
+      "PlayerStatisticsSnapshot",
+      "PlayerSeasonStatistics",
+      "PlayerTeamMembership",
+      "OddsSnapshot",
+      "MatchStatistics",
+      "PlayerMatchStatistics",
+      "TeamStatisticsSnapshot",
+      "PlayerAvailability",
+      "RawProviderRecord",
+      "ProviderEntityMapping",
+      "DataIngestionRun",
+      "TeamMappingReview",
+      "MatchObservation",
+      "Match",
+      "Player",
+      "Team",
+      "Season",
+      "Competition",
+      "DataSource"
+    RESTART IDENTITY CASCADE
+  `);
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+describe("player ingestion foundations", () => {
+  it("keeps the repository player config disabled and forwards pnpm separators", async () => {
+    const config = await readPlayerIngestionConfig(path.join(root, "config/player-ingestion.json"));
+    expect(config.enabled).toBe(false);
+    expect(config.includeIndividualPlayers).toBe(false);
+    expect(config.includeMatchDetails).toBe(false);
+    expect(config.historicalSnapshots).toBe(false);
+    expect(config.maxPages).toBe(1);
+    expect(commandArgs(["--", "--execute", "--league", "Premier League"])).toEqual(["--execute", "--league", "Premier League"]);
+    expect(playerSyncPermitted({ currentSeasonEnabled: false, playerConfigEnabled: false, execute: true, fromDaily: true })).toBe(false);
+    expect(
+      playerSyncPermitted({ currentSeasonEnabled: true, playerConfigEnabled: true, execute: false, fromDaily: true }),
+    ).toBe(false);
+  });
+
+  it("does not call the provider on a dry run or when ingestion is disabled", async () => {
+    const seeded = await seedLeague();
+    const calls: number[] = [];
+    const source = trackingSource(calls, [page([player(1, "Bukayo Saka")])]);
+    const disabled = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: false }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source,
+    });
+    expect(disabled.providerRequests).toBe(0);
+    expect(calls).toEqual([]);
+    const dry = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true }),
+      planRows: [planRow(seeded.season.id)],
+      execute: false,
+      source,
+    });
+    expect(dry.providerRequests).toBe(0);
+    expect(calls).toEqual([]);
+    expect(await prisma.player.count()).toBe(0);
+  });
+
+  it("maps provider ids, duplicate names, loans, and unknown clubs without merging people", async () => {
+    const seeded = await seedLeague();
+    const observedAt = new Date("2026-11-09T12:00:00.000Z");
+    const index = await loadIdentityIndex(prisma, seeded.source.id);
+    const records = [
+      player(1, "José Alvarez", { club_team_id: 10, club_team_2_id: 11, position: "Midfielder" }),
+      player(2, "Jose Alvarez", { club_team_id: 404, club_team_2_id: -1, goals_overall: undefined }),
+      player(1, "José Alvarez"),
+    ];
+    const saved = await persistLeaguePlayerPage(prisma, context(seeded, observedAt), records, index);
+    expect(saved.playersCreated).toBe(2);
+    expect(saved.duplicateNameCandidates).toBe(1);
+    expect(normalizePlayerName("José Alvarez")).toBe(normalizePlayerName("Jose Alvarez"));
+    const players = await prisma.player.findMany({ orderBy: { name: "asc" } });
+    expect(players).toHaveLength(2);
+    const second = players.find((item) => item.name === "Jose Alvarez");
+    expect(second?.position).toBe("Forward");
+    const stats = await prisma.playerSeasonStatistics.findFirst({ where: { player: { name: "Jose Alvarez" } } });
+    expect(stats?.goals).toBeNull();
+    const memberships = await prisma.playerTeamMembership.findMany({ where: { player: { name: "José Alvarez" } } });
+    expect(memberships.map((item) => item.membershipKind).sort()).toEqual(["LOAN", "UNKNOWN"]);
+    expect(memberships.every((item) => item.boundariesKnown === false && item.validFrom === null)).toBe(true);
+    const unresolved = await prisma.playerTeamMembership.findFirst({ where: { externalTeamId: "404" } });
+    expect(unresolved?.resolutionStatus).toBe("UNRESOLVED");
+    expect(unresolved?.teamId).toBeNull();
+    expect(await prisma.team.count({ where: { name: { contains: "404" } } })).toBe(0);
+    const review = await prisma.playerIdentityReview.findFirst({ where: { status: "AMBIGUOUS" } });
+    expect(review?.reason).toContain("duplicate_name_candidate");
+    expect(await prisma.player.count()).toBe(2);
+  });
+
+  it("preserves raw payloads, first-observed time, and players that later disappear", async () => {
+    const seeded = await seedLeague();
+    const observedAt = new Date("2026-11-09T12:00:00.000Z");
+    const first = [player(7, "Keeper", { minutes_played_overall: -5, goals_overall: 1 })];
+    const index = await loadIdentityIndex(prisma, seeded.source.id);
+    await persistLeaguePlayerPage(prisma, context(seeded, observedAt), first, index);
+    const later = new Date("2026-11-10T12:00:00.000Z");
+    await persistLeaguePlayerPage(prisma, context(seeded, later), [player(8, "Other")], index);
+    const kept = await prisma.player.findFirst({ where: { name: "Keeper" } });
+    expect(kept).not.toBeNull();
+    const observation = await prisma.playerDataObservation.findFirst({ where: { externalPlayerId: "7" } });
+    expect(observation?.firstObservedAt.toISOString()).toBe(observedAt.toISOString());
+    expect(await prisma.playerDataObservation.count({ where: { externalPlayerId: "7" } })).toBe(1);
+    const stats = await prisma.playerSeasonStatistics.findFirst({ where: { playerId: kept?.id } });
+    expect(stats?.minutesPlayed).toBeNull();
+    expect(stats?.goals).toBe(1);
+    const raw = await prisma.rawProviderRecord.findFirst({ where: { category: "PLAYER", externalId: { contains: ":7" } } });
+    expect(JSON.stringify(raw?.payload)).toContain("-5");
+    expect(JSON.stringify(raw?.payload)).not.toContain("FOOTYSTATS_API_KEY");
+  });
+
+  it("stores lineups without treating a missing minute as zero or a historical XI as a prediction", async () => {
+    const seeded = await seedLeague();
+    const match = await prisma.match.create({
+      data: {
+        seasonId: seeded.season.id,
+        homeTeamId: seeded.home.id,
+        awayTeamId: seeded.away.id,
+        kickoffTime: new Date("2026-11-07T15:00:00.000Z"),
+        kickoffPrecision: "INSTANT",
+        status: "FINISHED",
+        homeGoals: 1,
+        awayGoals: 0,
+        scoreSemantics: "REGULATION",
+      },
+    });
+    await prisma.providerEntityMapping.create({
+      data: { dataSourceId: seeded.source.id, entityType: "MATCH", externalId: "500", matchId: match.id },
+    });
+    const payload = {
+      status: "complete",
+      lineups: { team_a: [{ player_id: 21, full_name: "Starter", position: "D" }] },
+      bench: { team_a: [{ player_id: 22, full_name: "Bench" }, { player_id: 23, full_name: "Sub", sub_in_minute: 70 }] },
+    };
+    const parsed = parseMatchLineup(payload, { homeTeamId: "10", awayTeamId: "11" });
+    expect(parsed.classification).toBe("HISTORICAL_LINEUP");
+    expect(parsed.appearances.find((item) => item.externalPlayerId === "22")?.minutesPlayed).toBeNull();
+    const index = await loadIdentityIndex(prisma, seeded.source.id);
+    const observedAt = new Date("2026-11-09T18:00:00.000Z");
+    const first = await persistParsedLineup(
+      prisma,
+      { dataSourceId: seeded.source.id, matchExternalId: "500", lineup: parsed, observedAt, rawPayload: payload },
+      index,
+    );
+    expect(first.inserted).toBe(3);
+    const bench = await prisma.playerMatchStatistics.findFirst({ where: { player: { name: "Bench" } } });
+    expect(bench?.minutesPlayed).toBeNull();
+    expect(bench?.lineupRole).toBe("BENCH");
+    expect(bench?.goals).toBeNull();
+    const sub = await prisma.playerMatchStatistics.findFirst({ where: { player: { name: "Sub" } } });
+    expect(sub?.substitutedInMinute).toBe(70);
+    const again = await persistParsedLineup(
+      prisma,
+      { dataSourceId: seeded.source.id, matchExternalId: "500", lineup: parsed, observedAt: new Date("2026-11-10T00:00:00.000Z"), rawPayload: payload },
+      index,
+    );
+    expect(again.inserted).toBe(0);
+    const reread = await prisma.playerMatchStatistics.findFirst({ where: { player: { name: "Starter" } } });
+    expect(reread?.lineupFirstObservedAt?.toISOString()).toBe(observedAt.toISOString());
+    const predicted = parseMatchLineup({ predicted_lineup: true, lineups: { team_a: [{ player_id: 1, full_name: "Guess" }] } });
+    expect(predicted.classification).toBe("PREDICTED_LINEUP");
+    const confirmed = parseMatchLineup(
+      { status: "incomplete", lineups: { team_a: [{ player_id: 1, full_name: "Named" }] } },
+      { publishedAt: "2026-11-07T10:00:00.000Z", kickoff: "2026-11-07T15:00:00.000Z", homeTeamId: "10" },
+    );
+    expect(confirmed.classification).toBe("CONFIRMED_LINEUP");
+    expect(parseMatchLineup({ lineups: { unexpected: true } }).issues).toContain("unrecognized_lineups_shape");
+  });
+
+  it("pages, stops on a short cap, resumes, and does not complete a failed season", async () => {
+    const seeded = await seedLeague();
+    const calls: number[] = [];
+    const source = trackingSource(calls, [
+      page([player(1, "One")], 2),
+      page([player(2, "Two")], 2),
+    ]);
+    const capped = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 1, maxRequests: 5, refreshCompleted: true }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source,
+      now: new Date("2026-11-09T12:00:00.000Z"),
+    });
+    expect(capped.providerRequests).toBe(1);
+    expect(capped.results[0]?.status).toBe("PARTIAL");
+    expect(calls).toEqual([1]);
+    expect(await prisma.player.count()).toBe(1);
+
+    await prisma.historicalImportCheckpoint.deleteMany();
+    await prisma.historicalImportAttempt.deleteMany();
+    calls.length = 0;
+    const failing = failingSource(new ProviderRequestError("FootyStats temporary failure (429): slow down", 429, 1));
+    const limited = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 2, refreshCompleted: true }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: failing,
+    });
+    expect(limited.results[0]?.status).toBe("FAILED");
+    expect(limited.providerRequests).toBe(0);
+    const checkpoint = await prisma.historicalImportCheckpoint.findFirst({ where: { category: "PLAYER_STATISTICS" } });
+    expect(checkpoint?.status).not.toBe("COMPLETED");
+
+    await prisma.historicalImportCheckpoint.deleteMany();
+    await prisma.historicalImportAttempt.deleteMany();
+    let attempt = 0;
+    const flaky: PlayerPageSource = {
+      async fetchLeaguePlayers(input) {
+        attempt += 1;
+        if (attempt === 2) {
+          throw new Error("page failed");
+        }
+        const body = input.page === 1 ? page([player(3, "Three")], 2) : page([player(4, "Four")], 2);
+        return { ...body, fetchedAt: "2026-11-09T12:00:00.000Z" };
+      },
+    };
+    const partial = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 2, refreshCompleted: false }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: flaky,
+    });
+    expect(partial.results[0]?.status).toBe("PARTIAL");
+    const resumed = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 2, refreshCompleted: false }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: flaky,
+    });
+    expect(resumed.results[0]?.status).toBe("COMPLETED");
+    expect(await prisma.player.count({ where: { name: { in: ["Three", "Four"] } } })).toBe(2);
+    const invalid = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 1, refreshCompleted: true, competitions: [{ name: "La Liga", country: "Spain" }] }),
+      planRows: [{ ...planRow(seeded.season.id), competitionName: "La Liga", country: "Spain", competitionExternalId: "Spain::La Liga", providerSeasonId: "999" }],
+      execute: true,
+      source: {
+        async fetchLeaguePlayers() {
+          throw new Error("FootyStats response was not valid JSON");
+        },
+      },
+    });
+    expect(invalid.results[0]?.status).toBe("FAILED");
+    expect(invalid.results[0]?.reason).toContain("not valid JSON");
+  });
+
+  it("refuses reconstructed and unpublished snapshots as pre-match features", () => {
+    const cutoff = new Date("2020-10-01T00:00:00.000Z");
+    expect(
+      classifyPlayerProvenance({ maxTime: new Date("2020-09-01T00:00:00.000Z"), currentSeason: false, publishedAt: null }),
+    ).toBe("RECONSTRUCTED_HISTORICAL_SNAPSHOT");
+    expect(
+      playerSnapshotUsableBeforeCutoff({
+        provenance: "RECONSTRUCTED_HISTORICAL_SNAPSHOT",
+        asOf: new Date("2020-09-01T00:00:00.000Z"),
+        publishedAt: null,
+        firstObservedAt: new Date("2026-11-09T00:00:00.000Z"),
+        cutoff,
+      }).usable,
+    ).toBe(false);
+    expect(
+      playerSnapshotUsableBeforeCutoff({
+        provenance: "UNKNOWN_PROVENANCE",
+        asOf: null,
+        publishedAt: null,
+        firstObservedAt: new Date("2019-01-01T00:00:00.000Z"),
+        cutoff,
+      }).usable,
+    ).toBe(false);
+    expect(
+      playerSnapshotUsableBeforeCutoff({
+        provenance: "CURRENT_OBSERVATION",
+        asOf: null,
+        publishedAt: null,
+        firstObservedAt: new Date("2020-09-01T00:00:00.000Z"),
+        cutoff,
+      }).reason,
+    ).toBe("current_observation_has_no_publication_time");
+    const normalized = normalizeLeaguePlayer({ id: 9, full_name: "No Stats" });
+    expect(normalized?.statistics.goals).toBeNull();
+    expect(normalized?.statistics.expectedGoals).toBeNull();
+    expect(normalized?.statistics.goalsPrevented).toBeNull();
+    expect(mapAvailabilityStatus(undefined).status).toBe("UNKNOWN");
+    expect(mapAvailabilityStatus("mystery").status).toBe("UNKNOWN");
+    expect(mapAvailabilityStatus("out injured").status).toBe("INJURED");
+  });
+
+  it("estimates requests without inventing player totals and reports empty coverage", async () => {
+    const budget = estimatePlayerRequests({
+      selectedSeasons: 1,
+      currentSeasons: 5,
+      historicalSeasons: 50,
+      includeIndividualPlayers: false,
+      includeMatchDetails: false,
+      historicalSnapshots: false,
+      snapshotsPerSeason: 1,
+      maxPages: 1,
+      knownPlayerCount: null,
+      knownMatchCount: null,
+    });
+    expect(budget.oneLeagueSeason.minimum).toBe(1);
+    expect(budget.oneLeagueSeason.maximum).toBe(1);
+    expect(budget.fiveCurrentLeagues.minimum).toBe(5);
+    expect(budget.historicalFiveLeagues.minimum).toBe(50);
+    expect(budget.individualPlayerRequests.maximum).toBe(0);
+    expect(budget.matchDetailRequests.maximum).toBe(0);
+    expect(RECOMMENDED_FIRST_IMPORT.maxRequests).toBe(1);
+    const plan = buildPlayerPlan({
+      config: ingestionConfig({ enabled: false, competitions: [], seasons: [] }),
+      leagueManifest: [
+        {
+          name: "Premier League",
+          country: "England",
+          competitionExternalId: "England::Premier League",
+          seasons: [{ name: "2018/2019", providerSeasonId: "1625" }],
+        },
+      ],
+      currentManifest: null,
+    });
+    expect(plan.providerRequests).toBe(0);
+    expect(plan.dryRun).toBe(true);
+    const report = await buildPlayerCoverage({
+      prisma,
+      leagueManifest: null,
+      currentManifest: null,
+      currentSeason: "2026/2027",
+      generatedAt: "2026-11-09T12:00:00.000Z",
+    });
+    expect(report.imported).toBe(false);
+    expect(report.providerRequests).toBe(0);
+    expect(JSON.stringify(report)).not.toMatch(/"coveragePercent"/);
+    expect(renderPlayerCoverageMarkdown(report)).toContain("NOT_CHECKED");
+    const quality = assessPlayerQuality({
+      players: [
+        {
+          externalPlayerId: "9",
+          seasonExternalId: "1625",
+          teamKey: "10",
+          position: null,
+          appearances: null,
+          minutesPlayed: 6000,
+          goals: null,
+          duplicateIdentity: true,
+          duplicateSeasonRecord: false,
+          teamResolution: "UNRESOLVED",
+          membershipAmbiguous: true,
+          inconsistentTeam: false,
+          suspiciousTransferAfterCutoff: true,
+          issues: ["negative_value:goals_overall", "invalid_number:minutes_played_overall"],
+        },
+      ],
+      snapshots: [
+        {
+          externalPlayerId: "9",
+          seasonExternalId: "",
+          provenance: "RECONSTRUCTED_HISTORICAL_SNAPSHOT",
+          firstObservedAt: "2026-11-09T00:00:00.000Z",
+          requestedCutoff: "2020-10-01T00:00:00.000Z",
+          lastMatchAt: "2021-05-01T00:00:00.000Z",
+          duplicateObservation: true,
+          paginationIncomplete: true,
+          providerSeasonMissing: true,
+          schemaIssue: "unexpected_field",
+        },
+      ],
+      tested: { pagination: true, schema: true, leakage: true },
+    });
+    expect(quality.find((item) => item.id === "duplicate_player_ids")?.status).toBe("FAIL");
+    expect(quality.find((item) => item.id === "future_data_leakage")?.status).toBe("FAIL");
+    expect(quality.find((item) => item.id === "missing_position")?.status).toBe("WARNING");
+    expect(quality.find((item) => item.id === "negative_goals")?.examples).toContain("9");
+  });
+
+  it("does not rewrite a prospective probability while importing players", async () => {
+    const seeded = await seedLeague();
+    const model = await prisma.deployedModel.create({
+      data: {
+        name: "xgboost_c",
+        version: "1.0.0",
+        artifactFingerprint: "fingerprint",
+        featureSchemaVersion: "1.0.0",
+        datasetVariant: "C",
+        trainingPeriod: ["2016/2017"],
+        hyperparameters: {},
+        artifactRelativePath: "services/ml/artifacts/prospective/xgboost_c/1.0.0",
+        sourceArtifactFingerprint: "source",
+        frozenAt: new Date("2026-11-01T00:00:00.000Z"),
+      },
+    });
+    const kickoff = new Date("2026-11-07T15:00:00.000Z");
+    const match = await prisma.match.create({
+      data: {
+        seasonId: seeded.season.id,
+        homeTeamId: seeded.home.id,
+        awayTeamId: seeded.away.id,
+        kickoffTime: kickoff,
+        kickoffPrecision: "INSTANT",
+        status: "FINISHED",
+        homeGoals: 2,
+        awayGoals: 1,
+        scoreSemantics: "REGULATION",
+      },
+    });
+    const prediction = await prisma.prospectivePrediction.create({
+      data: {
+        matchId: match.id,
+        deployedModelId: model.id,
+        policyName: "manual-daily-v1",
+        createdAt: new Date(kickoff.getTime() - 20 * 60 * 60 * 1000),
+        leadTimeHours: 20,
+        actualLeadHours: 20,
+        scheduledKickoffTime: kickoff,
+        predictionCutoff: new Date(kickoff.getTime() - 20 * 60 * 60 * 1000),
+        featureSchemaVersion: "1.0.0",
+        featureSnapshotFingerprint: "feature",
+        featureSnapshot: { unchanged: true },
+        provenance: { prediction_role: "PRIMARY" },
+        freshnessStatus: "FRESH",
+        freshnessDetail: {},
+        timing: "ON_TIME",
+        homeWinProbability: "0.51000000",
+        drawProbability: "0.25000000",
+        awayWinProbability: "0.24000000",
+        warnings: [],
+      },
+    });
+    await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 1, refreshCompleted: true }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: trackingSource([], [page([player(1, "Imported")])]),
+      now: new Date("2026-11-09T12:00:00.000Z"),
+    });
+    const after = await prisma.prospectivePrediction.findUniqueOrThrow({ where: { id: prediction.id } });
+    expect(Number(after.homeWinProbability)).toBe(0.51);
+    expect(Number(after.drawProbability)).toBe(0.25);
+    expect(Number(after.awayWinProbability)).toBe(0.24);
+    expect(after.createdAt.toISOString()).toBe(prediction.createdAt.toISOString());
+    expect(after.featureSnapshot).toEqual({ unchanged: true });
+  });
+
+  it("builds the league-players request without sending a match-details call by default", async () => {
+    const urls: string[] = [];
+    const client = new FootyStatsClient({
+      apiKey: "secret-key",
+      minIntervalMs: 0,
+      maxRetries: 1,
+      fetchImpl: async (input) => {
+        urls.push(String(input));
+        return jsonResponse({ success: true, pager: { current_page: 1, max_page: 1 }, data: [] });
+      },
+    });
+    await client.leaguePlayers({ seasonId: "1625", page: 1, includeStats: true });
+    expect(urls[0]).toContain("/league-players");
+    expect(urls[0]).toContain("season_id=1625");
+    expect(urls[0]).toContain("include=stats");
+    expect(urls[0]).not.toContain("max_per_page");
+    await expect(client.playerStats({ playerId: "9" })).resolves.toBeTruthy();
+    expect(urls[1]).toContain("/player-stats");
+    expect(urls[1]).toContain("player_id=9");
+    expect(() => parsePlayerIngestionConfig({ provider: "footystats", historicalSnapshots: true })).toThrow(/max_time/);
+  });
+});
+
+function ingestionConfig(overrides: Record<string, unknown> = {}) {
+  return parsePlayerIngestionConfig({
+    provider: "footystats",
+    enabled: false,
+    competitions: [{ name: "Premier League", country: "England" }],
+    seasons: ["2026/2027"],
+    includeStats: true,
+    includeIndividualPlayers: false,
+    includeMatchDetails: false,
+    matchDetailsPath: null,
+    historicalSnapshots: false,
+    maxRequests: 5,
+    maxPages: 2,
+    maxCompetitions: 1,
+    maxSeasons: 1,
+    refreshCompleted: true,
+    currentSeason: "2026/2027",
+    ...overrides,
+  });
+}
+
+function planRow(seasonId: string) {
+  return {
+    competitionName: "Premier League",
+    country: "England",
+    competitionExternalId: "England::Premier League",
+    seasonName: "2026/2027",
+    providerSeasonId: "1625",
+    internalSeasonId: seasonId,
+    currentSeason: true,
+    selected: true,
+    estimatedMinimumRequests: 1,
+    estimatedMaximumRequests: 2,
+    limitation: null,
+  };
+}
+
+function context(seeded: Awaited<ReturnType<typeof seedLeague>>, observedAt: Date) {
+  return {
+    dataSourceId: seeded.source.id,
+    seasonId: seeded.season.id,
+    seasonExternalId: "1625",
+    importRunId: seeded.run.id,
+    fetchedAt: observedAt,
+    observedAt,
+    currentSeason: true,
+    maxTime: null,
+    publishedAt: null,
+    requestParameters: { season_id: "1625", page: 1, include: "stats", max_time: null },
+    endpoint: "/league-players",
+  };
+}
+
+function player(id: number, name: string, extras: Record<string, unknown> = {}) {
+  return {
+    id,
+    full_name: name,
+    club_team_id: 10,
+    club_team_2_id: -1,
+    position: "Forward",
+    nationality: "England",
+    appearances_overall: 4,
+    minutes_played_overall: 300,
+    goals_overall: 1,
+    assists_overall: null,
+    ...extras,
+  };
+}
+
+function page(data: unknown[], maxPage = 1): LeaguePlayerPage {
+  return { data, pager: { max_page: maxPage, total_results: data.length }, fetchedAt: "2026-11-09T12:00:00.000Z" };
+}
+
+function trackingSource(calls: number[], pages: LeaguePlayerPage[]): PlayerPageSource {
+  return {
+    async fetchLeaguePlayers(input) {
+      calls.push(input.page);
+      const body = pages[input.page - 1] ?? page([]);
+      return body;
+    },
+  };
+}
+
+function failingSource(error: Error): PlayerPageSource {
+  return {
+    async fetchLeaguePlayers() {
+      throw error;
+    },
+  };
+}
+
+async function seedLeague() {
+  const source = await prisma.dataSource.create({
+    data: { identifier: "footystats", name: "FootyStats", description: "FootyStats football data API" },
+  });
+  const competition = await prisma.competition.create({
+    data: { name: "Premier League", country: "England", type: "LEAGUE", category: "DOMESTIC_LEAGUE" },
+  });
+  const season = await prisma.season.create({ data: { competitionId: competition.id, name: "2026/2027" } });
+  await prisma.providerEntityMapping.create({
+    data: { dataSourceId: source.id, entityType: "SEASON", externalId: "1625", seasonId: season.id },
+  });
+  const home = await prisma.team.create({ data: { name: "Arsenal", country: "England" } });
+  const away = await prisma.team.create({ data: { name: "Chelsea", country: "England" } });
+  await prisma.providerEntityMapping.create({
+    data: { dataSourceId: source.id, entityType: "TEAM", externalId: "10", teamId: home.id },
+  });
+  await prisma.providerEntityMapping.create({
+    data: { dataSourceId: source.id, entityType: "TEAM", externalId: "11", teamId: away.id },
+  });
+  const run = await prisma.dataIngestionRun.create({ data: { dataSourceId: source.id, status: "RUNNING" } });
+  return { source, season, home, away, run };
+}
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+}

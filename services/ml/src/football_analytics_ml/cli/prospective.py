@@ -26,9 +26,7 @@ from football_analytics_ml.prospective.store import create_write_engine, fetch_m
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    args = list(sys.argv[1:] if argv is None else argv)
-    while args and args[0] == "--":
-        args = args[1:]
+    args = [arg for arg in (sys.argv[1:] if argv is None else argv) if arg != "--"]
     parser = argparse.ArgumentParser(description="Prospective prediction commands.")
     sub = parser.add_subparsers(dest="command", required=True)
     freeze = sub.add_parser("freeze")
@@ -44,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     predict.add_argument("--policy", default="")
     evaluate = sub.add_parser("evaluate")
     evaluate.add_argument("--deployment", default=str(ROOT / "services" / "ml" / "artifacts" / "prospective"))
-    evaluate.add_argument("--policy", default="lead-24h")
+    evaluate.add_argument("--policy", default="lead-24h", help="Prediction policy. The default remains lead-24h. The operational manual policy is manual-daily-v1.")
     report = sub.add_parser("report")
     report.add_argument("--policy", default="lead-24h")
     schedule = sub.add_parser("schedule")
@@ -54,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     audit = sub.add_parser("audit")
     audit.add_argument("--policy", default="lead-24h")
     compare = sub.add_parser("compare")
-    compare.add_argument("--policy", default="lead-24h")
+    compare.add_argument("--policy", default="lead-24h", help="Prediction policy. Use manual-daily-v1 for the operational shadow comparison.")
     distribution = sub.add_parser("distribution")
     distribution.add_argument("--config", default=str(ROOT / "config" / "prospective.json"))
     distribution.add_argument("--policy", default="lead-24h")
@@ -205,6 +203,7 @@ def _evaluate(policy: str, deployment_dir: Path) -> int:
     if code != 0:
         print(report.get("error", "Evaluation failed."), file=sys.stderr)
         return code
+    _warn_policy_selection(policy, report)
     print(json.dumps(report, indent=2, default=str))
     return 0
 
@@ -473,13 +472,57 @@ def _compare(policy: str) -> int:
     report.pop("outcomes", None)
     directory = ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"
     directory.mkdir(parents=True, exist_ok=True)
-    json_path = directory / "per-match-evaluation.json"
+    safe_policy = policy.replace("/", "-")
+    json_path = directory / f"per-match-evaluation-{safe_policy}.json"
     json_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
-    csv_path = directory / "per-match-evaluation.csv"
-    parquet_path = directory / "per-match-evaluation.parquet"
-    _write_comparison_table(report.get("per_match", []), csv_path, parquet_path)
-    print(json.dumps({"matches": len(report.get("per_match", [])), "json": str(json_path), "csv": str(csv_path), "parquet": str(parquet_path)}, indent=2))
+    if policy == "lead-24h":
+        (directory / "per-match-evaluation.json").write_text(json_path.read_text(encoding="utf-8"), encoding="utf-8")
+    table = report.get("per_match_versions")
+    if not isinstance(table, list) or not table:
+        table = report.get("per_match", [])
+    csv_path = directory / f"per-match-evaluation-{safe_policy}.csv"
+    parquet_path = directory / f"per-match-evaluation-{safe_policy}.parquet"
+    _write_comparison_table(table if isinstance(table, list) else [], csv_path, parquet_path)
+    comparison = report.get("version_comparisons")
+    comparison_path = None
+    if isinstance(comparison, dict):
+        comparison_path = directory / f"shadow_comparison-{safe_policy}.json"
+        _write_named_report(comparison_path, comparison)
+        if policy == "manual-daily-v1":
+            _write_named_report(directory / "shadow_comparison.json", comparison)
+    _warn_policy_selection(policy, report)
+    print(
+        json.dumps(
+            {
+                "policy_name": policy,
+                "matches": len({row.get("match_id") for row in table}) if isinstance(table, list) else 0,
+                "json": str(json_path),
+                "csv": str(csv_path),
+                "parquet": str(parquet_path),
+                "shadow_comparison": None if comparison_path is None else str(comparison_path),
+            },
+            indent=2,
+        )
+    )
     return 0
+
+
+def _warn_policy_selection(policy: str, report: dict[str, object]) -> None:
+    excluded = report.get("excluded_by_policy")
+    if not isinstance(excluded, dict) or not excluded:
+        return
+    print(
+        json.dumps(
+            {
+                "policy_name": policy,
+                "cli_default": "lead-24h",
+                "excluded_by_policy": excluded,
+                "count_unit": "prediction_rows",
+                "message": "The selected policy excluded other prediction rows. Pass --policy to score a different ledger. This is not a model failure.",
+            }
+        ),
+        file=sys.stderr,
+    )
 
 
 def _distribution(parsed: object) -> int:

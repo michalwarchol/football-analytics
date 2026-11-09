@@ -181,6 +181,58 @@ export class FootyStatsClient {
     return this.readPage(url, "league-matches");
   }
 
+  async leaguePlayers(input: {
+    seasonId: string;
+    page?: number;
+    maxTime?: number;
+    includeStats?: boolean;
+  }): Promise<FootyStatsPage> {
+    const url = new URL("/league-players", `${this.baseUrl}/`);
+    url.searchParams.set("key", this.apiKey);
+    url.searchParams.set("season_id", input.seasonId);
+    if (input.page !== undefined) {
+      url.searchParams.set("page", String(input.page));
+    }
+    if (input.maxTime !== undefined) {
+      url.searchParams.set("max_time", String(input.maxTime));
+    }
+    if (input.includeStats) {
+      url.searchParams.set("include", "stats");
+    }
+    return this.readPage(url, "league-players");
+  }
+
+  async playerStats(input: { playerId: string }): Promise<FootyStatsPage> {
+    const url = new URL("/player-stats", `${this.baseUrl}/`);
+    url.searchParams.set("key", this.apiKey);
+    url.searchParams.set("player_id", input.playerId);
+    return this.readPage(url, "player-stats");
+  }
+
+  /**
+   * Match-detail lineups are not requested unless the caller supplies a path.
+   * The reviewed documentation did not confirm a single path string offline.
+   */
+  async fetchMatchDetails(input: { path: string; matchId: string; lineups: boolean; bench: boolean }): Promise<{
+    payload: unknown;
+    fetchedAt: string;
+  }> {
+    if (!input.path.startsWith("/")) {
+      throw new ProviderRequestError("Match details path must start with /", undefined, 0);
+    }
+    const url = new URL(input.path, `${this.baseUrl}/`);
+    url.searchParams.set("key", this.apiKey);
+    url.searchParams.set("match_id", input.matchId);
+    if (input.lineups) {
+      url.searchParams.set("lineups", "true");
+    }
+    if (input.bench) {
+      url.searchParams.set("bench", "true");
+    }
+    const payload = await this.requestJson(url);
+    return { payload, fetchedAt: new Date().toISOString() };
+  }
+
   async leagueList(input: { page?: number } = {}): Promise<FootyStatsPage> {
     const url = new URL("/league-list", `${this.baseUrl}/`);
     url.searchParams.set("key", this.apiKey);

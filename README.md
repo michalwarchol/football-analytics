@@ -187,6 +187,10 @@ Other commands:
 
 ## Prospective ledger
 
+`pnpm data:players:plan` reads the player config and stored season manifests. It does not call FootyStats. `pnpm data:players:sync` is a dry run until `--execute` is passed and `config/player-ingestion.json` has `enabled` set to true. `pnpm daily` does not add player requests while `playerIngestion.enabled` is false. The storage and leakage rules are in [player data ingestion](docs/player-data-ingestion.md), [player data provenance](docs/player-data-provenance.md), and [player data coverage](docs/player-data-coverage.md).
+
+`pnpm ml:prospective:evaluate` still defaults to `lead-24h`. Use `pnpm ml:prospective:evaluate -- --policy manual-daily-v1` for the manual ledger. `other_policy` in a `lead-24h` file is the count of rows from another policy, not a failed model.
+
 `pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run of the `lead-24h` policy. `--execute` stores those probabilities with the real clock time.
 
 `pnpm daily:check` previews the separate `manual-daily-v1` horizon (kickoff 6 to 48 hours away, five domestic leagues) without a provider call and without writing probabilities. The check report names the next fixtures, the UTC eligibility window, and a recommended time to run `pnpm daily` again. That recommendation is not a scheduler. `pnpm daily` synchronizes the current season, then stores that policy only when the sync succeeded and the fetch is fresh. It does not start cron or systemd. Shadow candidates `xgboost_c` `1.1.0` and `elo` `1.1.0` stay unused unless `--shadow` is passed or `shadow.enabled` is true. Promotion is a separate confirmed command. The difference between the two policies, the summary fields, and the recovery rules are in [docs/prospective-operations.md](docs/prospective-operations.md), [docs/prospective-monitoring.md](docs/prospective-monitoring.md), [docs/production-model-refit.md](docs/production-model-refit.md), and [docs/shadow-model-evaluation.md](docs/shadow-model-evaluation.md).

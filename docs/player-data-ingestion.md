@@ -1,0 +1,59 @@
+# Player data ingestion
+
+This phase stores player identity, season statistics, and match lineups. It does not train a model and it does not add player features to prospective scoring.
+
+No player request runs unless `config/player-ingestion.json` has `enabled` set to true and the command is `pnpm data:players:sync -- --execute`. `pnpm daily` does not call `/league-players` while `config/current-season.json` has `playerIngestion.enabled` set to false.
+
+## Endpoints
+
+The client reuses the existing FootyStats authentication, interval, retry, and redaction behavior.
+
+| Endpoint | Path | Role |
+| --- | --- | --- |
+| League players | `GET /league-players` | Bulk season player list. Documented query parameters are `key`, `season_id`, `page`, `max_time`, and `include=stats`. Documented page size is 200. |
+| Individual player | `GET /player-stats` | One player across seasons. Disabled by default because the season endpoint is the bulk source. |
+| Match details | Not called | Documentation describes lineup and bench parameters. The path and the lineup object shape were not confirmed offline, so the default config has `includeMatchDetails` false and `matchDetailsPath` null. |
+
+`include=stats` is sent when `includeStats` is true. Whether the configured subscription returns every documented `detailed` field is `NOT_CHECKED`.
+
+## Commands
+
+```bash
+pnpm data:players:plan
+pnpm data:players:health
+pnpm data:players:inspect
+pnpm data:players:coverage
+pnpm data:players:sync
+pnpm data:players:sync -- --execute
+pnpm data:players:sync -- --execute --league "Premier League" --season "2026/2027"
+```
+
+`plan`, `health`, `inspect`, and `coverage` do not call FootyStats and do not write player rows. `sync` without `--execute` is a dry run. Extra pnpm arguments go after `--`.
+
+A season is not marked `COMPLETED` when `maxPages` or `maxRequests` stops the loop before `pager.max_page`. A later run resumes at the next page. The same raw checksum does not create another observation and does not move `firstObservedAt`. A player who is absent from a later response stays stored.
+
+## Request budget
+
+The player total is unknown until a page is fetched, so the plan reports a minimum and a configured maximum. It does not invent a page count.
+
+| Scope | League-player requests | Individual | Match details | Historical `max_time` |
+| --- | --- | --- | --- | --- |
+| One league-season at `maxPages` 1 | minimum 1, maximum 1 | 0 | 0 | 0 |
+| Five current leagues at one page each | minimum 5 | 0 | 0 | 0 |
+| Five leagues, 2016/2017–2025/2026, one page each | minimum 50 | 0 | 0 | 0 until semantics are verified |
+
+The recommended first authorized import is one Premier League 2026/2027 page: set `enabled` to true, keep `maxRequests` and `maxPages` at 1, then run `pnpm data:players:sync -- --execute`. That run is partial if the provider reports more than one page.
+
+## Identity
+
+A FootyStats player id becomes one internal `Player` and one `ProviderEntityMapping`. The same normalized name with another provider id stays a different player and creates a `PlayerIdentityReview` with status `AMBIGUOUS`. `club_team_id` is a membership of kind `UNKNOWN`. `club_team_2_id` other than `-1` is kind `LOAN`. An unmapped club id is `UNRESOLVED` and does not create a team. Membership dates stay null.
+
+## Statistics and lineups
+
+Normalized season columns are limited to fields whose reviewed description refers to the player. Missing numbers stay null. Negative provider numbers stay in `RawProviderRecord` and are not copied into the statistic columns. `expectedGoals`, shot counts, interceptions, save percentage, and goals prevented stay null because those field names or meanings were not confirmed.
+
+Lineup parsing accepts `lineups` and `bench` objects with `team_a` / `team_b` or `home` / `away` arrays of objects that contain `player_id`. A completed match is `HISTORICAL_LINEUP`. `PREDICTED_LINEUP` is used only when the payload says the lineup is predicted. `CONFIRMED_LINEUP` requires a caller-supplied publication time before kickoff. The publication time is never copied from `fetchedAt`. A bench row without minutes stays null.
+
+## Current season
+
+`includePlayerStatistics` on the match sync remains false and still does not call `/league-players`. The separate player command is the supported path. `pnpm daily` reads `playerIngestion.enabled`. While that flag is false, the match sync reports `providerRequests: 0` for players. Turning both flags on adds league-player requests to that run, bounded by `maxRequests` and `maxPages`, and only for the current season in the player config. Do not enable it until the one-page import has been reviewed.

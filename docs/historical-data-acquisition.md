@@ -69,7 +69,7 @@ pnpm data:footystats:backfill -- --competition "Premier League" --season 2018/20
 
 Ctrl+C marks the current season partial when persistence has not been validated and leaves later seasons pending. Run the same command again to resume. A failed season is retried. An HTTP 429 or an authentication error stops the batch so the rest of the catalogue is not hammered.
 
-Player statistics stay off. Setting `includePlayerStatistics` to true makes `--execute` fail before any `/league-players` request. That importer is not implemented.
+Player statistics stay off inside the match backfill. Setting `includePlayerStatistics` to true still fails before any `/league-players` request. The player importer is `pnpm data:players:plan` and, only after `enabled` is true, `pnpm data:players:sync -- --execute`.
 
 ## What one season download stores
 
