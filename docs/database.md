@@ -23,7 +23,7 @@ Competition ── Season ── Match ── MatchStatistics
                  └── TeamStatisticsSnapshot
 
 Team ── home and away matches
-Player ── match statistics and availability
+Player ── match statistics, availability, memberships, season statistics, snapshots, and observations
 ```
 
 A match requires two different teams. That rule, non-negative scores, statistic ranges, shots on target not above shots, decimal odds above 1, and exactly one mapping target are SQL checks. A trigger rejects match or player statistics whose team is not the home or away side.

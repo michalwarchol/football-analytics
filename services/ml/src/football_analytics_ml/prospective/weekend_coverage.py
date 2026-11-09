@@ -44,6 +44,7 @@ def build_weekend_coverage(
 ) -> dict[str, Any]:
     selected = [fixture for fixture in fixtures if _in_window(fixture, window_start, window_end, leagues)]
     counts: Counter[str] = Counter()
+    reasons: Counter[str] = Counter()
     rows = []
     for fixture in selected:
         classified = _classify_fixture(
@@ -56,6 +57,9 @@ def build_weekend_coverage(
         for name, present in classified["flags"].items():
             if present:
                 counts[name] += 1
+        reason = str(classified["row"].get("outcome") or "")
+        if reason and reason != "eligible":
+            reasons[reason] += 1
         rows.append(classified["row"])
     definitions = {
         "target_fixtures": "Target-league fixtures whose kickoff is inside the Europe/Warsaw window.",
@@ -90,6 +94,10 @@ def build_weekend_coverage(
         "excluded_due_to_status": counts["excluded_due_to_status"],
         "pending_provider_result_updates": counts["pending_provider_result_updates"],
         "superseded_after_rescheduling": counts["superseded_after_rescheduling"],
+        "completed_fixtures": counts["completed_fixture"],
+        "predictions_without_outcomes": counts["predictions_without_outcome"],
+        "ineligible_reasons": dict(reasons),
+        "model_metrics": _model_metrics(selected, policy_name),
         "fixtures": rows,
     }
 
@@ -117,6 +125,8 @@ def render_weekend_markdown(report: dict[str, Any]) -> str:
         "excluded_due_to_status",
         "pending_provider_result_updates",
         "superseded_after_rescheduling",
+        "completed_fixtures",
+        "predictions_without_outcomes",
     ):
         lines.append(f"| {key} | {report[key]} |")
     lines.extend(["", "## Definitions", ""])
@@ -187,7 +197,12 @@ def fetch_weekend_fixtures(engine: Any, *, season_name: str, leagues: list[str],
                   p."scheduledKickoffTime" AS scheduled_kickoff,
                   p."actualLeadHours" AS actual_lead_hours,
                   model.name AS model_name,
-                  model.version AS model_version
+                  model.version AS model_version,
+                  p."homeWinProbability" AS home_win,
+                  p."drawProbability" AS draw,
+                  p."awayWinProbability" AS away_win,
+                  p."createdAt" AS created_at,
+                  p."featureSnapshotFingerprint" AS feature_snapshot_fingerprint
                 FROM "ProspectivePrediction" p
                 JOIN "DeployedModel" model ON model.id = p."deployedModelId"
                 WHERE p."policyName" = :policy
@@ -305,6 +320,8 @@ def _classify_fixture(
         "excluded_due_to_status": status_excluded,
         "pending_provider_result_updates": pending_result,
         "superseded_after_rescheduling": superseded,
+        "completed_fixture": status == "FINISHED",
+        "predictions_without_outcome": bool(predictions) and not bool(outcome.get("eligible")),
     }
     return {
         "flags": flags,
@@ -334,6 +351,82 @@ def _same_instant(left: object, right: datetime | None) -> bool:
     if current is None or right is None:
         return False
     return abs((current - right).total_seconds()) < 1
+
+
+def _model_metrics(fixtures: list[dict[str, Any]], policy_name: str) -> dict[str, Any]:
+    from football_analytics_ml.prospective.per_match import score_prediction
+    from football_analytics_ml.prospective.shadow import build_shadow_comparison
+
+    buckets: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    predictions: list[dict[str, Any]] = []
+    matches: list[dict[str, Any]] = []
+    scored_ids: set[str] = set()
+    for fixture in fixtures:
+        match_id = str(fixture.get("match_id"))
+        outcome = classify_match_outcome(
+            {
+                "status": fixture.get("outcome_status") or fixture.get("status"),
+                "home_goals": fixture.get("outcome_home_goals") if "outcome_home_goals" in fixture else fixture.get("home_goals"),
+                "away_goals": fixture.get("outcome_away_goals") if "outcome_away_goals" in fixture else fixture.get("away_goals"),
+                "score_semantics": fixture.get("score_semantics"),
+            }
+        )
+        if outcome.get("eligible"):
+            matches.append(
+                {
+                    "match_id": match_id,
+                    "status": fixture.get("status"),
+                    "home_goals": fixture.get("home_goals"),
+                    "away_goals": fixture.get("away_goals"),
+                    "score_semantics": fixture.get("score_semantics"),
+                }
+            )
+        for row in fixture.get("predictions") or []:
+            if str(row.get("policy_name")) != policy_name:
+                continue
+            if str(row.get("record_status")) != "ACTIVE" or str(row.get("timing")) != "ON_TIME":
+                continue
+            if row.get("home_win") is None or row.get("draw") is None or row.get("away_win") is None:
+                continue
+            predictions.append({**row, "match_id": match_id, "origin": "PROSPECTIVE"})
+            if not outcome.get("eligible") or outcome.get("result") is None:
+                continue
+            if row.get("home_win") is None or row.get("draw") is None or row.get("away_win") is None:
+                continue
+            key = (str(row.get("model_name")), str(row.get("model_version")))
+            scored = score_prediction(float(row["home_win"]), float(row["draw"]), float(row["away_win"]), str(outcome["result"]))
+            buckets.setdefault(key, []).append((float(scored["log_loss"]), float(scored["brier_score"])))
+            scored_ids.add(match_id)
+    by_version = []
+    for (name, version), values in sorted(buckets.items()):
+        by_version.append(
+            {
+                "model_name": name,
+                "model_version": version,
+                "matches": len(values),
+                "unit": "unique_active_on_time_fixtures_with_an_eligible_outcome",
+                "log_loss": sum(item[0] for item in values) / len(values),
+                "brier_score": sum(item[1] for item in values) / len(values),
+            }
+        )
+    comparison = build_shadow_comparison(predictions, matches, policy_name=policy_name, tolerance_seconds=120)
+    return {
+        "status": "AVAILABLE" if by_version else "NOT_AVAILABLE",
+        "scored_fixtures": len(scored_ids),
+        "by_version": by_version,
+        "strict_pairs": [
+            {
+                "label": pair["label"],
+                "completed_matches": pair["completed_matches"],
+                "pending_matches": pair["pending_matches"],
+                "ineligible_matches": pair["ineligible_matches"],
+                "strictly_comparable": pair["strictly_comparable"],
+                "log_loss": pair["log_loss"],
+                "brier_score": pair["brier_score"],
+            }
+            for pair in comparison["pairs"]
+        ],
+    }
 
 
 def _lead_ok(value: object) -> bool:

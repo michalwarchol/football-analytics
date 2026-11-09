@@ -31,5 +31,8 @@
   "timeoutMs": 20000,
   "maxRetries": 3,
   "leagueManifest": "data/footystats/current-season-discovery.json",
-  "cupManifest": "data/footystats/current-cup-discovery.json"
+  "cupManifest": "data/footystats/current-cup-discovery.json",
+  "playerIngestion": {
+    "enabled": false
+  }
 }

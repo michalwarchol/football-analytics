@@ -7,6 +7,7 @@ No provider is scraped in bulk, and no paid key is required for the initial setu
 - Host: `https://api.football-data-api.com`
 - Documented league catalogue: `GET /league-list`
 - Documented match route: `GET /league-matches`
+- Documented player routes: `GET /league-players` and `GET /player-stats`. Player import is a separate dry-run command and is described in [player data ingestion](player-data-ingestion.md).
 - Required query parameters for matches: `key`, `season_id`
 - Pagination: `page`, `max_per_page` (the client caps a safety loop at 100 pages)
 - Public demonstration key: `example`

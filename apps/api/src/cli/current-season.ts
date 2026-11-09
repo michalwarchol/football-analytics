@@ -17,6 +17,9 @@ import {
 } from "../ingestion/historical/cup-config.js";
 import { buildCupDiscoveryManifest, type CupDiscoveryManifest } from "../ingestion/historical/cup-discovery.js";
 import { jsonLogger } from "../ingestion/types.js";
+import { playerSyncPermitted, readPlayerIngestionConfig } from "../ingestion/players/config.js";
+import { runPlayerImport } from "../ingestion/players/import.js";
+import { buildPlayerPlan, readManifestFile } from "../ingestion/players/plan.js";
 import { commandArgs, loadRepoEnv, repoPath } from "./historical-commands.js";
 
 const command = process.argv[2];
@@ -227,7 +230,8 @@ async function execute(
         );
       }
     }
-    console.log(JSON.stringify({ plan, reports }, null, 2));
+    const playerIngestion = await maybeSyncPlayers(prisma, client, config);
+    console.log(JSON.stringify({ plan, reports, playerIngestion }, null, 2));
     const failed = reports.some(
       (report) => report.stoppedReason || report.results.some((result) => result.status === "FAILED" || result.status === "PARTIAL"),
     );
@@ -236,6 +240,53 @@ async function execute(
     process.off("SIGINT", onInterrupt);
     await prisma.$disconnect();
   }
+}
+
+async function maybeSyncPlayers(
+  prisma: ReturnType<typeof createPrismaClient>,
+  client: FootyStatsClient,
+  config: CurrentSeasonConfig,
+): Promise<{ enabled: boolean; providerRequests: number; reason: string }> {
+  const playerConfig = await readPlayerIngestionConfig(repoPath("config/player-ingestion.json"));
+  const permitted = playerSyncPermitted({
+    currentSeasonEnabled: config.playerIngestion.enabled,
+    playerConfigEnabled: playerConfig.enabled,
+    execute: true,
+    fromDaily: true,
+  });
+  if (!permitted) {
+    return {
+      enabled: false,
+      providerRequests: 0,
+      reason: "playerIngestion.enabled is false. The match sync did not call league-players.",
+    };
+  }
+  const scoped = {
+    ...playerConfig,
+    seasons: [config.season],
+    competitions: config.leagues.slice(0, playerConfig.maxCompetitions),
+  };
+  const plan = buildPlayerPlan({
+    config: scoped,
+    leagueManifest: await readManifestFile(repoPath(scoped.leagueManifest)),
+    currentManifest: await readManifestFile(repoPath(scoped.currentManifest)),
+  });
+  const result = await runPlayerImport(prisma, {
+    config: scoped,
+    planRows: plan.selected,
+    execute: true,
+    source: {
+      async fetchLeaguePlayers(request) {
+        const body = await client.leaguePlayers(request);
+        return { data: body.data, pager: body.pager, fetchedAt: new Date().toISOString() };
+      },
+    },
+  });
+  return {
+    enabled: true,
+    providerRequests: result.providerRequests,
+    reason: "Current-season player refresh ran because both player ingestion flags were true.",
+  };
 }
 
 function leagueImportConfig(config: CurrentSeasonConfig): HistoricalImportConfig {

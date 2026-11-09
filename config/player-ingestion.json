@@ -1,0 +1,41 @@
+{
+  "provider": "footystats",
+  "enabled": true,
+  "competitions": [
+    { "name": "Premier League", "country": "England" },
+    { "name": "La Liga", "country": "Spain" },
+    { "name": "Serie A", "country": "Italy" },
+    { "name": "Bundesliga", "country": "Germany" },
+    { "name": "Ligue 1", "country": "France" }
+  ],
+  "seasons": [
+    "2016/2017",
+    "2017/2018",
+    "2018/2019",
+    "2019/2020",
+    "2020/2021",
+    "2021/2022",
+    "2022/2023",
+    "2023/2024",
+    "2024/2025",
+    "2025/2026",
+    "2026/2027"
+  ],
+  "includeStats": true,
+  "includeIndividualPlayers": false,
+  "includeMatchDetails": false,
+  "matchDetailsPath": null,
+  "historicalSnapshots": false,
+  "snapshotsPerSeason": 1,
+  "maxRequests": 4,
+  "maxPages": 4,
+  "maxCompetitions": 1,
+  "maxSeasons": 1,
+  "maxRetries": 3,
+  "minIntervalMs": 350,
+  "timeoutMs": 20000,
+  "refreshCompleted": false,
+  "leagueManifest": "data/footystats/season-discovery.json",
+  "currentManifest": "data/footystats/current-season-discovery.json",
+  "currentSeason": "2026/2027"
+}

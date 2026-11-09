@@ -103,6 +103,7 @@ def aligned_model_sample(
     eligible_ids = {match_id for match_id, outcome in outcomes.items() if outcome.get("eligible") is True}
     per_model: dict[str, list[dict[str, object]]] = {"xgboost_c": [], "elo": []}
     excluded = {"not_prospective": 0, "other_policy": 0, "not_active": 0, "late": 0, "pending_or_invalid": 0}
+    excluded_by_policy: dict[str, int] = {}
     by_match: dict[str, dict[str, dict[str, object]]] = {}
     ambiguous: set[str] = set()
     for row in rows:
@@ -111,6 +112,8 @@ def aligned_model_sample(
             raise LedgerError("retrospective row cannot enter the prospective sample")
         if str(row.get("policy_name")) != policy_name:
             excluded["other_policy"] += 1
+            other = str(row.get("policy_name") or "unknown")
+            excluded_by_policy[other] = excluded_by_policy.get(other, 0) + 1
             continue
         if str(row.get("record_status")) != "ACTIVE":
             excluded["not_active"] += 1
@@ -142,6 +145,7 @@ def aligned_model_sample(
         "comparison": both,
         "per_model": per_model,
         "excluded": excluded,
+        "excluded_by_policy": excluded_by_policy,
         "ambiguous_model_versions": len(ambiguous),
         "pending": sum(1 for outcome in outcomes.values() if outcome.get("exclusion_reason") == "not_finished"),
         "sample_establishes_superiority": False,

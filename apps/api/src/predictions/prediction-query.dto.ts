@@ -148,7 +148,10 @@ export class FixtureGroupQueryDto {
 }
 
 export class EvaluationQueryDto {
-  @ApiPropertyOptional({ default: "lead-24h" })
+  @ApiPropertyOptional({
+    default: "lead-24h",
+    description: "Defaults to lead-24h. The dashboard fixture list uses manual-daily-v1 unless a policy query is set.",
+  })
   @IsOptional()
   @IsString()
   @MaxLength(40)

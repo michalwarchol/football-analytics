@@ -27,7 +27,12 @@
     "repair:unplayed-scores": "tsx src/cli/repair-unplayed-scores.ts",
     "current:plan": "tsx src/cli/current-season.ts plan",
     "current:sync": "tsx src/cli/current-season.ts sync",
-    "current:health": "tsx src/cli/current-season.ts health"
+    "current:health": "tsx src/cli/current-season.ts health",
+    "players:plan": "tsx src/cli/players.ts plan",
+    "players:health": "tsx src/cli/players.ts health",
+    "players:sync": "tsx src/cli/players.ts sync",
+    "players:coverage": "tsx src/cli/players.ts coverage",
+    "players:inspect": "tsx src/cli/players.ts inspect"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

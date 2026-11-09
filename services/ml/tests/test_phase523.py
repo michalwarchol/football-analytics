@@ -88,6 +88,13 @@ def test_evaluation_keeps_versions_separate_and_still_scores_explicit_pairs():
     assert version["log_loss"] is not None
     pairs = {item["label"]: item for item in report["version_comparisons"]["pairs"]}
     assert pairs["xgboost_c 1.0.0 vs xgboost_c 1.1.0"]["completed_matches"] == 1
+    assert len(report["per_match_versions"]) == 1
+    assert set(report["per_match_versions"][0]["models"]) == {
+        "xgboost_c 1.0.0",
+        "xgboost_c 1.1.0",
+        "elo 1.0.0",
+        "elo 1.1.0",
+    }
     assert report["version_comparisons"]["completed_fixtures"] == 1
     assert report["version_comparisons"]["comparison_pair_count"] == 3
 
@@ -207,6 +214,86 @@ def test_weekend_coverage_uses_warsaw_bounds_and_does_not_call_a_provider():
     assert "missing_predictions" in markdown
     assert "Arsenal vs Chelsea" in markdown
     assert all(item["match_id"] != "outside" for item in report["fixtures"])
+
+
+def test_evaluation_names_the_policy_it_excluded():
+    report = build_evaluation_report(
+        [
+            _row("lead", "xgboost_c", "1.0.0", policy_name="lead-24h", home_win=0.6, draw=0.2, away_win=0.2),
+            _row("lead", "elo", "1.0.0", policy_name="lead-24h", home_win=0.2, draw=0.3, away_win=0.5),
+            _row("manual", "xgboost_c", "1.0.0"),
+            _row("manual", "elo", "1.0.0"),
+        ],
+        [{"match_id": "lead", "status": "FINISHED", "home_goals": 1, "away_goals": 0, "score_semantics": "REGULATION"}, {"match_id": "manual", "status": "FINISHED", "home_goals": 0, "away_goals": 1, "score_semantics": "REGULATION"}],
+        policy_name="lead-24h",
+    )
+    assert report["excluded"]["other_policy"] == 2
+    assert report["excluded_by_policy"] == {"manual-daily-v1": 2}
+    assert report["policy_selection"]["cli_default"] == "lead-24h"
+    assert report["completed_comparison_matches"] == 1
+
+
+def test_weekend_metrics_use_unique_fixtures_and_skip_rows_without_probabilities():
+    start, end = warsaw_weekend_bounds(date(2026, 11, 7), date(2026, 11, 8))
+    kickoff = utc("2026-11-07T17:00:00Z")
+    versions = (("xgboost_c", "1.0.0"), ("xgboost_c", "1.1.0"), ("elo", "1.0.0"), ("elo", "1.1.0"))
+    predictions = []
+    for model, version in versions:
+        predictions.append(
+            {
+                "policy_name": "manual-daily-v1",
+                "timing": "ON_TIME",
+                "record_status": "ACTIVE",
+                "scheduled_kickoff": kickoff,
+                "actual_lead_hours": 20,
+                "model_name": model,
+                "model_version": version,
+                "home_win": 0.2,
+                "draw": 0.2,
+                "away_win": 0.6,
+                "created_at": utc("2026-11-06T20:00:00Z"),
+                "feature_snapshot_fingerprint": "same",
+            }
+        )
+    report = build_weekend_coverage(
+        [
+            {
+                "match_id": "played",
+                "competition": "Premier League",
+                "home_team": "Arsenal",
+                "away_team": "Chelsea",
+                "kickoff": kickoff,
+                "status": "FINISHED",
+                "home_goals": 0,
+                "away_goals": 1,
+                "score_semantics": "REGULATION",
+                "predictions": predictions,
+            },
+            {
+                "match_id": "waiting",
+                "competition": "La Liga",
+                "home_team": "Betis",
+                "away_team": "Valencia",
+                "kickoff": utc("2026-11-08T20:00:00Z"),
+                "status": "SCHEDULED",
+                "predictions": predictions,
+            },
+        ],
+        policy_name="manual-daily-v1",
+        window_start=start,
+        window_end=end,
+        reference_time=utc("2026-11-06T23:24:00Z"),
+        as_of=utc("2026-11-09T12:00:00Z"),
+    )
+    assert report["target_fixtures"] == 2
+    assert report["completed_fixtures"] == 1
+    assert report["predictions_without_outcomes"] == 1
+    assert report["model_metrics"]["scored_fixtures"] == 1
+    assert {item["model_version"] for item in report["model_metrics"]["by_version"]} == {"1.0.0", "1.1.0"}
+    assert all(item["matches"] == 1 for item in report["model_metrics"]["by_version"])
+    pair = next(item for item in report["model_metrics"]["strict_pairs"] if item["label"].startswith("xgboost_c"))
+    assert pair["completed_matches"] == 1
+    assert pair["log_loss"]["left"] is not None
 
 
 def test_cancelled_weekend_fixture_is_not_an_evaluation():

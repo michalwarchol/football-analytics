@@ -68,6 +68,7 @@ def build_evaluation_report(
     }
     comparison = {name: _metrics(rows, outcomes) for name, rows in comparison_rows.items()}
     per_match = _per_match(sample["comparison"], outcomes)
+    per_match_versions = _version_match_table(predictions, outcomes, policy_name)
     leagues = _by_league(sample["comparison"])
     lead_hours = [
         float(row["actual_lead_hours"])
@@ -83,11 +84,23 @@ def build_evaluation_report(
         "completed_comparison_matches": sample["comparison_matches"],
         "pending": sample["pending"],
         "excluded": sample["excluded"],
+        "excluded_by_policy": sample.get("excluded_by_policy", {}),
+        "policy_selection": {
+            "selected_policy": policy_name,
+            "cli_default": "lead-24h",
+            "operational_policy": "manual-daily-v1",
+            "count_unit": "prediction_rows",
+            "statement": (
+                "Rows from another policy are excluded here. other_policy is not a model failure and it is not a fixture count. "
+                "Pass --policy manual-daily-v1 to score the manual daily ledger."
+            ),
+        },
         "per_model": per_model,
         "per_model_version": per_model_version,
         "version_comparisons": version_comparisons,
         "comparison_on_identical_fixtures": comparison,
         "per_match": per_match,
+        "per_match_versions": per_match_versions,
         "per_match_aggregate": aggregate_from_per_match(per_match),
         "per_league": leagues,
         "lead_time_hours": _distribution(lead_hours),
@@ -219,6 +232,61 @@ def _per_match(comparison: dict[str, dict[str, dict[str, Any]]], outcomes: dict[
                 "policy_name": row.get("policy_name"),
             }
         anchor = models.get("xgboost_c") or next(iter(models.values()))
+        rows.append(
+            {
+                "match_id": match_id,
+                "match_name": f"{anchor.get('home_team')} vs {anchor.get('away_team')}",
+                "league": anchor.get("competition_name"),
+                "kickoff": anchor.get("scheduled_kickoff") or anchor.get("kickoff_time"),
+                "final_score": None if home_goals is None or away_goals is None else f"{home_goals}-{away_goals}",
+                "actual_outcome": label,
+                "models": scored,
+            }
+        )
+    return rows
+
+
+def _version_match_table(
+    predictions: list[dict[str, Any]],
+    outcomes: dict[str, dict[str, Any]],
+    policy_name: str,
+) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in predictions:
+        if str(row.get("origin") or "PROSPECTIVE") != "PROSPECTIVE":
+            continue
+        if str(row.get("policy_name")) != policy_name or str(row.get("record_status")) != "ACTIVE":
+            continue
+        if str(row.get("timing")) != "ON_TIME":
+            continue
+        match_id = str(row["match_id"])
+        outcome = outcomes.get(match_id)
+        if not outcome or outcome.get("eligible") is not True or outcome.get("result") is None:
+            continue
+        grouped[match_id].append(row)
+    rows = []
+    for match_id, models in sorted(grouped.items()):
+        outcome = outcomes[match_id]
+        label = str(outcome["result"])
+        scored = {}
+        for row in models:
+            key = f"{row.get('model_name')} {row.get('model_version') or ''}".strip()
+            metrics = score_prediction(float(row["home_win"]), float(row["draw"]), float(row["away_win"]), label)
+            scored[key] = {
+                "model_version": row.get("model_version"),
+                "probabilities": {"H": float(row["home_win"]), "D": float(row["draw"]), "A": float(row["away_win"])},
+                "log_loss": metrics["log_loss"],
+                "brier_score": metrics["brier_score"],
+                "argmax": metrics["argmax"],
+                "correct": metrics["correct"],
+                "created_at": row.get("created_at"),
+                "freshness": row.get("freshness_status"),
+                "timing": row.get("timing"),
+                "policy_name": row.get("policy_name"),
+            }
+        anchor = models[0]
+        home_goals = outcome.get("home_goals")
+        away_goals = outcome.get("away_goals")
         rows.append(
             {
                 "match_id": match_id,

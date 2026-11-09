@@ -96,6 +96,22 @@ The explicit order is:
 
 A failed step appends `operational-failures.jsonl`. Stored probabilities are not edited to repair a later failure.
 
+## Evaluation policy
+
+`pnpm ml:prospective:evaluate`, `pnpm ml:prospective:report`, and `pnpm ml:prospective:compare` default to `lead-24h`. That default is why an evaluation file can show five completed matches and a large `other_policy` count while `manual-daily-v1` rows sit in the same database. `other_policy` counts prediction rows, not fixtures, and it is not a model failure. The report names those rows in `excluded_by_policy`.
+
+Score the operational ledger explicitly:
+
+```bash
+pnpm ml:prospective:evaluate -- --policy manual-daily-v1
+pnpm ml:prospective:compare -- --policy manual-daily-v1
+pnpm ml:prospective:coverage -- --policy manual-daily-v1
+```
+
+The extra `--` is the pnpm separator. Compare writes `per-match-evaluation-<policy>.json` and `shadow_comparison-<policy>.json`. `shadow_comparison.json` is replaced only when the policy is `manual-daily-v1`, which is also the file `pnpm daily` refreshes. `latest-evaluation.json` from a bare evaluate command remains the `lead-24h` report. The dashboard fixture list defaults to `manual-daily-v1` and reads the database. `GET /api/predictions/evaluation` still defaults to `lead-24h` unless `policy` is set.
+
+`pnpm ml:prospective:coverage` is read-only. Its default window is 7–8 November 2026 in Europe/Warsaw and its default policy is `manual-daily-v1`. Fixture counts are unique matches. Model log loss is omitted when the stored rows have no probabilities or no eligible regulation result.
+
 ## Commands
 
 ```bash
@@ -105,12 +121,13 @@ pnpm data:current:sync --execute
 pnpm ml:prospective:freeze
 pnpm ml:prospective:predict
 pnpm ml:prospective:predict --execute
-pnpm ml:prospective:evaluate
-pnpm ml:prospective:compare
+pnpm ml:prospective:evaluate -- --policy lead-24h
+pnpm ml:prospective:evaluate -- --policy manual-daily-v1
+pnpm ml:prospective:compare -- --policy manual-daily-v1
 pnpm ml:prospective:distribution
-pnpm ml:prospective:report
+pnpm ml:prospective:report -- --policy manual-daily-v1
 pnpm ml:prospective:audit
-pnpm ml:prospective:coverage
+pnpm ml:prospective:coverage -- --policy manual-daily-v1
 pnpm ml:prospective:health
 pnpm ml:prospective:workflow
 pnpm ml:prospective:refit
