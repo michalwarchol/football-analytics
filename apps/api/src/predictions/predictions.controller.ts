@@ -1,6 +1,6 @@
 import { Controller, Get, Inject, Param, ParseUUIDPipe, Query } from "@nestjs/common";
 import { ApiOkResponse, ApiTags } from "@nestjs/swagger";
-import { EvaluationQueryDto, PredictionQueryDto, UpcomingQueryDto } from "./prediction-query.dto.js";
+import { EvaluationQueryDto, FixtureGroupQueryDto, PredictionQueryDto, UpcomingQueryDto } from "./prediction-query.dto.js";
 import { PredictionsService } from "./predictions.service.js";
 
 @ApiTags("predictions")
@@ -33,9 +33,15 @@ export class PredictionsController {
   }
 
   @Get("predictions/fixtures")
-  @ApiOkResponse({ description: "Prospective predictions grouped by fixture. Probabilities are not guaranteed outcomes." })
-  fixtures(@Query() query: PredictionQueryDto) {
+  @ApiOkResponse({ description: "Prospective predictions grouped by fixture, policy, and scheduled kickoff. Pagination counts fixtures." })
+  fixtures(@Query() query: FixtureGroupQueryDto) {
     return this.predictions.fixtures(query);
+  }
+
+  @Get("predictions/summary")
+  @ApiOkResponse({ description: "Ledger totals for the current filters. Independent of the current page." })
+  summary(@Query() query: FixtureGroupQueryDto) {
+    return this.predictions.summary(query);
   }
 
   @Get("predictions/:id")

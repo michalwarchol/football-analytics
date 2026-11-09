@@ -2,11 +2,16 @@ import { Inject, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@football-analytics/database";
 import type {
   DeployedModelSummary,
+  FixtureEvaluationStatus,
+  FixtureGroupPage,
   FixtureModelComparison,
+  FixtureSupersessionStatus,
+  FreshnessStatus,
   Page,
   PredictionFixtureGroup,
   PredictionSummary,
   ProspectiveEvaluationSummary,
+  ProspectiveLedgerSummary,
   UpcomingFixture,
   UpcomingPredictionReport,
 } from "@football-analytics/shared";
@@ -20,7 +25,15 @@ import {
   outcomeLabel,
   scorePrediction,
 } from "./opportunities.js";
-import type { EvaluationQueryDto, PredictionQueryDto, UpcomingQueryDto } from "./prediction-query.dto.js";
+import { selectFixtureGroups, selectLedgerSummary } from "./fixture-groups.js";
+import type { EvaluationQueryDto, FixtureGroupQueryDto, PredictionQueryDto, UpcomingQueryDto } from "./prediction-query.dto.js";
+
+const TRACKED_MODELS = [
+  ["xgboost_c", "1.0.0"],
+  ["xgboost_c", "1.1.0"],
+  ["elo", "1.0.0"],
+  ["elo", "1.1.0"],
+] as const;
 
 const CURRENT_SEASON = "2026/2027";
 const LEAGUES = ["Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1"];
@@ -166,58 +179,53 @@ export class PredictionsService {
     };
   }
 
-  async fixtures(query: PredictionQueryDto): Promise<Page<PredictionFixtureGroup>> {
-    const predictionWhere = this.where(query);
-    const displayWhere: Prisma.ProspectivePredictionWhereInput = {
-      origin: "PROSPECTIVE",
-      ...(query.status ? { recordStatus: query.status } : {}),
-      ...(query.timing ? { timing: query.timing } : {}),
-      ...(query.policy ? { policyName: query.policy } : {}),
-    };
-    const matchWhere: Prisma.MatchWhereInput = { prospectivePredictions: { some: predictionWhere } };
-    const [total, matches] = await Promise.all([
-      this.prisma.db.match.count({ where: matchWhere }),
-      this.prisma.db.match.findMany({
-        where: matchWhere,
-        include: {
-          homeTeam: { select: { id: true, name: true } },
-          awayTeam: { select: { id: true, name: true } },
-          season: { include: { competition: { select: { id: true, name: true, country: true } } } },
-          prospectiveOutcome: true,
-          prospectivePredictions: { where: displayWhere, include: predictionInclude, orderBy: { createdAt: "asc" } },
-        },
-        orderBy: { kickoffTime: "desc" },
-        skip: (query.page - 1) * query.pageSize,
-        take: query.pageSize,
-      }),
-    ]);
+  async fixtures(query: FixtureGroupQueryDto): Promise<FixtureGroupPage> {
+    const selection = await selectFixtureGroups(this.prisma.db, query);
+    if (selection.keys.length === 0) {
+      return {
+        data: [],
+        page: query.page,
+        pageSize: query.pageSize,
+        total: selection.total,
+        totalPages: selection.totalPages,
+        hasNext: selection.hasNext,
+        hasPrevious: selection.hasPrevious,
+        totalPredictionRows: selection.totalPredictionRows,
+        countUnit: "fixture_groups",
+      };
+    }
+    const rows = await this.prisma.db.prospectivePrediction.findMany({
+      where: {
+        origin: "PROSPECTIVE",
+        OR: selection.keys.map((key) => ({
+          matchId: key.matchId,
+          policyName: key.policyName,
+          scheduledKickoffTime: key.scheduledKickoff,
+        })),
+      },
+      include: predictionInclude,
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    const grouped = new Map<string, PredictionRow[]>();
+    for (const row of rows) {
+      const key = groupKey(row.matchId, row.policyName, row.scheduledKickoffTime);
+      grouped.set(key, [...(grouped.get(key) ?? []), row]);
+    }
     return {
-      data: matches.map((match) => {
-        const predictions = match.prospectivePredictions.map((row) => toSummary(row as PredictionRow));
-        const outcome = match.prospectiveOutcome;
-        const actual =
-          outcome?.eligible && outcome.homeGoals !== null && outcome.awayGoals !== null
-            ? { homeGoals: outcome.homeGoals, awayGoals: outcome.awayGoals }
-            : null;
-        const label = actual ? outcomeLabel(actual.homeGoals, actual.awayGoals) : null;
-        return {
-          matchId: match.id,
-          competitionName: match.season.competition.name,
-          homeTeamName: match.homeTeam.name,
-          awayTeamName: match.awayTeam.name,
-          kickoffTime: match.kickoffTime.toISOString(),
-          matchStatus: match.status,
-          actualResult: actual,
-          actualOutcome: label,
-          pending: actual === null,
-          predictions,
-          comparison: label ? comparisonFor(predictions, label) : [],
-        };
-      }),
+      data: selection.keys.map((key) => toGroup(grouped.get(groupKey(key.matchId, key.policyName, key.scheduledKickoff)) ?? [], query)),
       page: query.page,
       pageSize: query.pageSize,
-      total,
+      total: selection.total,
+      totalPages: selection.totalPages,
+      hasNext: selection.hasNext,
+      hasPrevious: selection.hasPrevious,
+      totalPredictionRows: selection.totalPredictionRows,
+      countUnit: "fixture_groups",
     };
+  }
+
+  async summary(query: FixtureGroupQueryDto): Promise<ProspectiveLedgerSummary> {
+    return selectLedgerSummary(this.prisma.db, query);
   }
 
   async get(id: string): Promise<PredictionSummary> {
@@ -249,26 +257,40 @@ export class PredictionsService {
       include: predictionInclude,
     });
     const eligible = rows.filter((row) => row.match.prospectiveOutcome?.eligible === true);
-    const pending = rows.filter((row) => row.match.prospectiveOutcome == null || row.match.prospectiveOutcome.exclusionReason === "not_finished").length;
-    const excluded = rows.length - eligible.length - pending;
-    const byModel = new Map<string, PredictionRow[]>();
+    const pendingIds = new Set(
+      rows
+        .filter((row) => row.match.prospectiveOutcome == null || row.match.prospectiveOutcome.exclusionReason === "not_finished")
+        .map((row) => row.matchId),
+    );
+    const pendingPredictionRows = rows.filter(
+      (row) => row.match.prospectiveOutcome == null || row.match.prospectiveOutcome.exclusionReason === "not_finished",
+    ).length;
+    const eligibleIds = new Set(eligible.map((row) => row.matchId));
+    const excluded = new Set(rows.map((row) => row.matchId)).size - eligibleIds.size - pendingIds.size;
+    const byVersion = new Map<string, PredictionRow[]>();
     for (const row of eligible) {
-      const name = row.model.name;
-      byModel.set(name, [...(byModel.get(name) ?? []), row]);
+      const key = `${row.model.name}\u0000${row.model.version}\u0000${predictionRole(row)}`;
+      byVersion.set(key, [...(byVersion.get(key) ?? []), row]);
+    }
+    const versionsByMatch = new Map<string, Map<string, Set<string>>>();
+    for (const row of eligible) {
+      const families = versionsByMatch.get(row.matchId) ?? new Map<string, Set<string>>();
+      const versions = families.get(row.model.name) ?? new Set<string>();
+      versions.add(row.model.version);
+      families.set(row.model.name, versions);
+      versionsByMatch.set(row.matchId, families);
     }
     const comparisonIds = new Set<string>();
-    const idsByModel = new Map<string, Set<string>>();
-    for (const row of eligible) {
-      const set = idsByModel.get(row.model.name) ?? new Set<string>();
-      set.add(row.matchId);
-      idsByModel.set(row.model.name, set);
-    }
-    const xgboost = idsByModel.get("xgboost_c") ?? new Set<string>();
-    const elo = idsByModel.get("elo") ?? new Set<string>();
-    for (const matchId of xgboost) {
-      if (elo.has(matchId)) {
-        comparisonIds.add(matchId);
+    let ambiguousModelVersions = 0;
+    for (const [matchId, families] of versionsByMatch) {
+      const xgboost = families.get("xgboost_c");
+      const elo = families.get("elo");
+      if (!xgboost || !elo) continue;
+      if (xgboost.size > 1 || elo.size > 1) {
+        ambiguousModelVersions += 1;
+        continue;
       }
+      comparisonIds.add(matchId);
     }
     const opportunities = await this.opportunityCounts(policyName);
     const unverifiedPredictions = rows.filter((row) => row.freshnessStatus === "UNVERIFIED").length;
@@ -277,16 +299,25 @@ export class PredictionsService {
       kind: "prospective",
       policyName,
       eligiblePredictions: eligible.length,
-      completedMatches: new Set(eligible.map((row) => row.matchId)).size,
-      pending,
+      completedMatches: eligibleIds.size,
+      pending: pendingIds.size,
+      pendingPredictionRows,
       excluded: Math.max(excluded, 0),
-      perModel: [...byModel.entries()].map(([modelName, modelRows]) => ({
-        modelName,
-        matches: modelRows.length,
-        logLoss: logLoss(modelRows),
-        brierScore: brier(modelRows),
-        accuracy: accuracy(modelRows),
-      })),
+      ambiguousModelVersions,
+      perModel: [...byVersion.entries()].map(([key, modelRows]) => {
+        const [modelName, modelVersion, role] = key.split("\u0000");
+        return {
+          modelName: modelName ?? "",
+          modelVersion: modelVersion || null,
+          predictionRole: role === "SHADOW" ? "SHADOW" : "PRIMARY",
+          policyName,
+          matches: new Set(modelRows.map((row) => row.matchId)).size,
+          predictionRows: modelRows.length,
+          logLoss: logLoss(modelRows),
+          brierScore: brier(modelRows),
+          accuracy: accuracy(modelRows),
+        };
+      }),
       comparisonMatches: comparisonIds.size,
       unverifiedPredictions,
       stalePredictions,
@@ -363,6 +394,92 @@ export class PredictionsService {
       ...(query.competitionId ? { match: { season: { competitionId: query.competitionId } } } : {}),
     };
   }
+}
+
+function groupKey(matchId: string, policyName: string, kickoff: Date): string {
+  return `${matchId}|${policyName}|${kickoff.toISOString()}`;
+}
+
+function toGroup(rows: PredictionRow[], query: FixtureGroupQueryDto): PredictionFixtureGroup {
+  const ordered = [...rows].sort((left, right) => {
+    const model = left.model.name.localeCompare(right.model.name) || left.model.version.localeCompare(right.model.version);
+    return model || left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id);
+  });
+  const first = ordered[0];
+  if (!first) {
+    throw new Error("Fixture group is empty");
+  }
+  const predictions = ordered.map((row) => ({ ...toSummary(row), matchesActiveFilter: matchesFilter(row, query) }));
+  const outcome = first.match.prospectiveOutcome;
+  const actual =
+    outcome?.eligible && outcome.homeGoals !== null && outcome.awayGoals !== null
+      ? { homeGoals: outcome.homeGoals, awayGoals: outcome.awayGoals }
+      : null;
+  const label = actual ? outcomeLabel(actual.homeGoals, actual.awayGoals) : null;
+  const evaluationStatus = evaluationFor(first.match.status, outcome?.eligible ?? null, outcome?.exclusionReason ?? null);
+  const active = predictions.filter((row) => row.recordStatus === "ACTIVE");
+  const stored = new Set(active.map((row) => `${row.modelName} ${row.modelVersion}`));
+  const superseded = predictions.filter((row) => row.recordStatus === "SUPERSEDED").length;
+  const supersessionStatus: FixtureSupersessionStatus =
+    predictions.length > 0 && superseded === predictions.length ? "superseded" : superseded > 0 ? "partially_superseded" : "active";
+  return {
+    groupId: groupKey(first.matchId, first.policyName, first.scheduledKickoffTime),
+    matchId: first.matchId,
+    competitionId: first.match.season.competition.id,
+    competitionName: first.match.season.competition.name,
+    seasonName: first.match.season.name,
+    homeTeamName: first.match.homeTeam.name,
+    awayTeamName: first.match.awayTeam.name,
+    kickoffTime: first.match.kickoffTime.toISOString(),
+    scheduledKickoffTime: first.scheduledKickoffTime.toISOString(),
+    policyName: first.policyName,
+    matchStatus: first.match.status,
+    actualResult: actual,
+    actualOutcome: label,
+    pending: evaluationStatus === "pending",
+    evaluationStatus,
+    exclusionReason: outcome?.exclusionReason ?? null,
+    predictionCount: predictions.length,
+    activeModelCount: active.length,
+    modelVersions: [...stored].sort(),
+    missingModelVersions: TRACKED_MODELS.map(([name, version]) => `${name} ${version}`)
+      .filter((versionLabel) => !stored.has(versionLabel))
+      .sort(),
+    dataFreshness: worstFreshness(active.map((row) => row.freshnessStatus)),
+    supersessionStatus,
+    predictions,
+    comparison: evaluationStatus === "evaluated" && label ? comparisonFor(predictions, label) : [],
+  };
+}
+
+function matchesFilter(row: PredictionRow, query: FixtureGroupQueryDto): boolean {
+  if (query.model && row.model.name !== query.model) return false;
+  if (query.modelVersion && row.model.version !== query.modelVersion) return false;
+  if (query.role && predictionRole(row) !== query.role) return false;
+  if (query.status && row.recordStatus !== query.status) return false;
+  if (query.timing && row.timing !== query.timing) return false;
+  return true;
+}
+
+function evaluationFor(
+  status: PredictionRow["match"]["status"],
+  eligible: boolean | null,
+  exclusionReason: string | null,
+): FixtureEvaluationStatus {
+  if (eligible && (exclusionReason === null || exclusionReason === undefined)) return "evaluated";
+  if (eligible) return "evaluated";
+  if (status === "CANCELLED" || status === "ABANDONED" || (exclusionReason !== null && exclusionReason !== "not_finished")) {
+    return "not_evaluable";
+  }
+  return "pending";
+}
+
+function worstFreshness(values: FreshnessStatus[]): FreshnessStatus | null {
+  const order: FreshnessStatus[] = ["BLOCKED", "STALE", "MISSING", "UNVERIFIED", "FRESH"];
+  for (const status of order) {
+    if (values.includes(status)) return status;
+  }
+  return null;
 }
 
 function toSummary(row: PredictionRow): PredictionSummary {

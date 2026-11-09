@@ -352,8 +352,11 @@ def test_shadow_preparation_pairs_four_versions_without_writing_predictions():
     by_label = {pair["label"]: pair for pair in report["pairs"]}
     assert by_label["xgboost_c 1.0.0 vs xgboost_c 1.1.0"]["completed_matches"] == 1
     assert by_label["elo 1.0.0 vs elo 1.1.0"]["completed_matches"] == 1
-    assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["limited_comparisons"] == 1
+    assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["limited_comparisons"] == 0
     assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["completed_matches"] == 0
+    assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["cross_family_snapshot_differences"] == 1
+    assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["reported_log_loss"]["left"] is not None
+    assert by_label["xgboost_c 1.1.0 vs elo 1.1.0"]["strictly_comparable"] is False
     assert report["automatic_promotion"] is False
     for version in (PRIMARY_VERSION, SHADOW_VERSION):
         for name in ("xgboost_c", "elo"):

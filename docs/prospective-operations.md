@@ -57,6 +57,10 @@ Cups in `config/current-season.json` are synchronized for context when the manif
 
 ## Policies
 
+`GET /api/predictions/fixtures` and `GET /api/predictions/summary` read the ledger. They do not insert probabilities and they do not call FootyStats. Pagination, filters, and the difference between a fixture group and a prediction row are described in [prospective monitoring](prospective-monitoring.md).
+
+`pnpm ml:prospective:coverage` reports which target-league fixtures in a Warsaw date window have stored predictions and eligible results. The default window is 7–8 November 2026 and the default reference clock is 6 November 2026 23:24 UTC. The command only reads the database.
+
 `lead-24h` is unchanged. A row with that policy was created inside the configured window around 24 hours before the scheduled kickoff. `pnpm ml:prospective:predict` still uses that policy unless `--policy manual-daily-v1` is passed.
 
 `manual-daily-v1` is the manual horizon:
@@ -106,6 +110,7 @@ pnpm ml:prospective:compare
 pnpm ml:prospective:distribution
 pnpm ml:prospective:report
 pnpm ml:prospective:audit
+pnpm ml:prospective:coverage
 pnpm ml:prospective:health
 pnpm ml:prospective:workflow
 pnpm ml:prospective:refit

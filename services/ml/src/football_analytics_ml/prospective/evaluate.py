@@ -19,6 +19,7 @@ from football_analytics_ml.models.base import MatchPrediction, validate_outcome_
 from football_analytics_ml.prospective.ledger import aligned_model_sample, classify_match_outcome
 from football_analytics_ml.prospective.per_match import accuracy as row_accuracy
 from football_analytics_ml.prospective.per_match import mean_metric, score_prediction
+from football_analytics_ml.prospective.shadow import build_shadow_comparison
 from football_analytics_ml.prospective.timing import lead_time_group
 
 
@@ -44,8 +45,23 @@ def build_evaluation_report(
     comparison_map, incompatible_timestamps = _compatible_comparison(sample["comparison"], tolerance)
     sample = {**sample, "comparison": comparison_map, "comparison_matches": len(comparison_map)}
     per_model = {}
+    per_model_version = {}
     for name, rows in sample["per_model"].items():
-        per_model[name] = _metrics(rows, outcomes)
+        per_model[name] = _family_metrics(name, rows, outcomes, policy_name)
+        for version, version_rows in _bucket_versions(rows).items():
+            per_model_version[f"{name} {version}"] = {
+                **_metrics(version_rows, outcomes),
+                "model_name": name,
+                "model_version": version,
+                "policy_name": policy_name,
+                "unit": "prediction_rows_with_eligible_outcomes",
+            }
+    version_comparisons = build_shadow_comparison(
+        predictions,
+        matches,
+        policy_name=policy_name,
+        tolerance_seconds=tolerance,
+    )
     comparison_rows = {
         name: [models[name] for models in sample["comparison"].values()]
         for name in ("xgboost_c", "elo")
@@ -68,6 +84,8 @@ def build_evaluation_report(
         "pending": sample["pending"],
         "excluded": sample["excluded"],
         "per_model": per_model,
+        "per_model_version": per_model_version,
+        "version_comparisons": version_comparisons,
         "comparison_on_identical_fixtures": comparison,
         "per_match": per_match,
         "per_match_aggregate": aggregate_from_per_match(per_match),
@@ -78,6 +96,11 @@ def build_evaluation_report(
             "incompatible_timestamps": incompatible_timestamps,
             "ambiguous_model_versions": sample.get("ambiguous_model_versions", 0),
             "timestamp_tolerance_seconds": tolerance,
+            "version_resolution": (
+                "A family-level comparison requires exactly one active on-time version of each model. "
+                "When more than one version is stored, that comparison stays empty and the versions are "
+                "scored separately in per_model_version and version_comparisons. No version is selected implicitly."
+            ),
         },
         "superiority": {
             "established": False,
@@ -93,6 +116,44 @@ def build_evaluation_report(
         },
         "outcomes": outcomes,
     }
+
+
+def _family_metrics(
+    name: str,
+    rows: list[dict[str, Any]],
+    outcomes: dict[str, dict[str, Any]],
+    policy_name: str,
+) -> dict[str, Any]:
+    versions = sorted(_bucket_versions(rows))
+    if len(versions) > 1:
+        return {
+            "matches": 0,
+            "log_loss": None,
+            "brier_score": None,
+            "accuracy": None,
+            "model_name": name,
+            "model_version": None,
+            "policy_name": policy_name,
+            "ambiguous": True,
+            "versions": versions,
+            "reason": "Multiple model versions are present. Metrics are reported in per_model_version.",
+        }
+    metrics = _metrics(rows, outcomes)
+    return {
+        **metrics,
+        "model_name": name,
+        "model_version": versions[0] if versions else None,
+        "policy_name": policy_name,
+        "ambiguous": False,
+        "versions": versions,
+    }
+
+
+def _bucket_versions(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[str(row.get("model_version") or "")].append(row)
+    return grouped
 
 
 def _metrics(rows: list[dict[str, Any]], outcomes: dict[str, dict[str, Any]]) -> dict[str, Any]:

@@ -685,6 +685,7 @@ model ProspectivePrediction {
   @@index([createdAt])
   @@index([recordStatus, timing])
   @@index([policyName])
+  @@index([policyName, scheduledKickoffTime, matchId], map: "ProspectivePrediction_group_idx")
 }
 
 /// Final outcome used for evaluation. Separate from the prediction probabilities.

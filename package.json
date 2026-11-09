@@ -59,6 +59,7 @@
     "ml:prospective:report": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective report",
     "ml:prospective:schedule": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective schedule",
     "ml:prospective:audit": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective audit",
+    "ml:prospective:coverage": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective coverage",
     "ml:prospective:compare": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective compare",
     "ml:prospective:distribution": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective distribution",
     "ml:prospective:workflow": "uv run --directory services/ml python -m football_analytics_ml.cli.prospective workflow",
