@@ -11,8 +11,18 @@ import { normalizeLeaguePlayer, normalizePlayerName } from "../src/ingestion/pla
 import { buildPlayerPlan } from "../src/ingestion/players/plan.js";
 import { classifyPlayerProvenance, playerSnapshotUsableBeforeCutoff } from "../src/ingestion/players/provenance.js";
 import { assessPlayerQuality } from "../src/ingestion/players/quality.js";
-import { buildPlayerCoverage, renderPlayerCoverageMarkdown } from "../src/ingestion/players/report.js";
+import {
+  classifyImportCheckpoints,
+  classifyStoredField,
+  completenessPercent,
+  measureStatisticField,
+  MEASURED_STATISTIC_FIELDS,
+  summarizeMemberships,
+  type StoredCheckpoint,
+} from "../src/ingestion/players/diagnostics.js";
+import { buildPlayerCoverage, buildPlayerHealth, renderPlayerCoverageMarkdown } from "../src/ingestion/players/report.js";
 import { loadIdentityIndex, persistLeaguePlayerPage, persistParsedLineup } from "../src/ingestion/players/store.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const prisma = createPrismaClient();
@@ -56,13 +66,19 @@ afterAll(async () => {
 });
 
 describe("player ingestion foundations", () => {
-  it("keeps the repository player config disabled and forwards pnpm separators", async () => {
+  it("keeps the completed player import from calling extra provider endpoints", async () => {
     const config = await readPlayerIngestionConfig(path.join(root, "config/player-ingestion.json"));
-    expect(config.enabled).toBe(false);
+    const currentSeason = JSON.parse(await readFile(path.join(root, "config/current-season.json"), "utf8")) as {
+      playerIngestion?: { enabled?: boolean };
+    };
+    expect(config.enabled).toBe(true);
+    expect(config.refreshCompleted).toBe(false);
     expect(config.includeIndividualPlayers).toBe(false);
     expect(config.includeMatchDetails).toBe(false);
     expect(config.historicalSnapshots).toBe(false);
-    expect(config.maxPages).toBe(1);
+    expect(config.maxPages).toBe(3);
+    expect(config.seasons).toEqual(["2026/2027"]);
+    expect(currentSeason.playerIngestion?.enabled).toBe(false);
     expect(commandArgs(["--", "--execute", "--league", "Premier League"])).toEqual(["--execute", "--league", "Premier League"]);
     expect(playerSyncPermitted({ currentSeasonEnabled: false, playerConfigEnabled: false, execute: true, fromDaily: true })).toBe(false);
     expect(
@@ -474,6 +490,258 @@ describe("player ingestion foundations", () => {
     expect(after.featureSnapshot).toEqual({ unchanged: true });
   });
 
+  it("reports field completeness, unique clubs, and effective checkpoints without treating zero as missing", async () => {
+    const goalsDefinition = MEASURED_STATISTIC_FIELDS.find((item) => item.id === "goals");
+    expect(goalsDefinition).toBeDefined();
+    const allZero = measureStatisticField(goalsDefinition!, {
+      total: 3,
+      nonNull: 3,
+      zeroCount: 3,
+      minimum: 0,
+      maximum: 0,
+      sum: 0,
+      payloads: 3,
+      payloadsWithKey: 3,
+      includeStatsRequested: 3,
+    });
+    expect(allZero.nullCount).toBe(0);
+    expect(allZero.zeroCount).toBe(3);
+    expect(allZero.completenessPercent).toBe(100);
+    expect(allZero.zeroTreatedAsMissing).toBe(false);
+    expect(allZero.availability).toBe("STORED");
+    expect(completenessPercent(2, 3)).toBe(66.67);
+    expect(
+      classifyStoredField({
+        group: "INCLUDE_STATS",
+        totalRecords: 3,
+        nonNullCount: 0,
+        payloads: 3,
+        payloadsWithKey: 0,
+        includeStatsRequested: 3,
+      }),
+    ).toEqual({ availability: "UNAVAILABLE", verification: "EMPIRICALLY_ABSENT" });
+    expect(
+      classifyStoredField({
+        group: "INCLUDE_STATS",
+        totalRecords: 3,
+        nonNullCount: 0,
+        payloads: 3,
+        payloadsWithKey: 0,
+        includeStatsRequested: 0,
+      }).availability,
+    ).toBe("UNVERIFIED");
+    expect(
+      classifyStoredField({
+        group: "UNVERIFIED",
+        totalRecords: 3,
+        nonNullCount: 0,
+        payloads: 3,
+        payloadsWithKey: 0,
+        includeStatsRequested: 3,
+      }),
+    ).toEqual({ availability: "UNVERIFIED", verification: "NOT_MAPPED" });
+
+    const clubs = summarizeMemberships({
+      storedPlayers: 533,
+      playersWithMembershipRecords: 533,
+      membershipRecords: 542,
+      uniqueMappedClubs: 20,
+      mappedMembershipRecords: 542,
+      uniqueMappedExternalClubs: 20,
+      playersWithMultipleClubMemberships: 9,
+      unresolvedMemberships: 0,
+      ambiguousMemberships: 0,
+      playersWithNoMappedClub: 0,
+      membershipKinds: [
+        { membershipKind: "LOAN", resolutionStatus: "MAPPED", count: 9 },
+        { membershipKind: "UNKNOWN", resolutionStatus: "MAPPED", count: 533 },
+      ],
+    });
+    expect(clubs.clubsWithMappedMemberships).toBe(20);
+    expect(clubs.mappedMembershipRecords).toBe(542);
+    expect(clubs.extraMembershipRows).toBe(9);
+    expect(clubs.explanation).toContain("distinct team ids");
+
+    const classified = classifyImportCheckpoints([
+      storedCheckpoint({
+        id: "partial",
+        status: "PARTIAL",
+        pagesCompleted: 1,
+        pagesExpected: null,
+        fingerprint: "page-cap",
+        createdAt: "2026-11-09T13:25:32.000Z",
+        completedAt: "2026-11-09T13:25:34.000Z",
+        updatedAt: "2026-11-09T13:33:03.000Z",
+      }),
+      storedCheckpoint({
+        id: "completed",
+        status: "COMPLETED",
+        pagesCompleted: 3,
+        pagesExpected: 3,
+        fingerprint: "full-pages",
+        createdAt: "2026-11-09T13:33:35.000Z",
+        completedAt: "2026-11-09T13:33:54.000Z",
+        updatedAt: "2026-11-09T13:33:54.000Z",
+      }),
+    ]);
+    expect(classified.duplicateActiveCheckpoints).toBe(false);
+    expect(classified.effective.map((item) => item.id)).toEqual(["completed"]);
+    expect(classified.effective[0]?.paginationComplete).toBe(true);
+    expect(classified.effective[0]?.interpretation).toBe("HISTORICAL_CONFIGURATION");
+    expect(classified.previousAttempts.map((item) => item.status)).toEqual(["PARTIAL"]);
+    expect(classified.previousAttempts[0]?.attempts).toHaveLength(1);
+
+    const seeded = await seedLeague();
+    const observedAt = new Date("2026-11-09T12:00:00.000Z");
+    const records = [
+      player(1, "Zero Goals", { appearances_overall: 0, goals_overall: 0, assists_overall: null, minutes_played_overall: 0 }),
+      player(2, "Scorer", { goals_overall: 2, assists_overall: 0, appearances_overall: 3, club_team_id: 10, club_team_2_id: 11 }),
+      player(3, "Unmapped", { club_team_id: 404, goals_overall: 1, assists_overall: null }),
+    ];
+    const index = await loadIdentityIndex(prisma, seeded.source.id);
+    await persistLeaguePlayerPage(prisma, context(seeded, observedAt), records, index);
+    const replay = await persistLeaguePlayerPage(
+      prisma,
+      context(seeded, new Date("2026-11-09T13:00:00.000Z")),
+      records,
+      await loadIdentityIndex(prisma, seeded.source.id),
+    );
+    expect(replay.membershipsInserted).toBe(0);
+    expect(await prisma.playerTeamMembership.count()).toBe(4);
+    const partial = await prisma.historicalImportCheckpoint.create({
+      data: {
+        dataSourceId: seeded.source.id,
+        competitionExternalId: "England::Premier League",
+        competitionName: "Premier League",
+        competitionCountry: "England",
+        seasonExternalId: "17146",
+        seasonName: "2026/2027",
+        category: "PLAYER_STATISTICS",
+        configFingerprint: "page-cap",
+        status: "PARTIAL",
+        pagesCompleted: 1,
+        pagesExpected: null,
+        recordsPersisted: 1,
+        attemptCount: 1,
+        lastError: "The page cap was reached before pager.max_page.",
+        startedAt: new Date("2026-11-09T13:25:32.000Z"),
+        completedAt: new Date("2026-11-09T13:25:34.000Z"),
+      },
+    });
+    await prisma.historicalImportAttempt.create({
+      data: {
+        checkpointId: partial.id,
+        status: "PARTIAL",
+        startedAt: new Date("2026-11-09T13:25:32.000Z"),
+        completedAt: new Date("2026-11-09T13:25:34.000Z"),
+        pagesFetched: 1,
+        recordsPersisted: 1,
+        errorMessage: "The page cap was reached before pager.max_page.",
+      },
+    });
+    await prisma.historicalImportCheckpoint.create({
+      data: {
+        dataSourceId: seeded.source.id,
+        competitionExternalId: "England::Premier League",
+        competitionName: "Premier League",
+        competitionCountry: "England",
+        seasonExternalId: "17146",
+        seasonName: "2026/2027",
+        category: "PLAYER_STATISTICS",
+        configFingerprint: "full-pages",
+        status: "COMPLETED",
+        pagesCompleted: 3,
+        pagesExpected: 3,
+        recordsPersisted: 3,
+        providerTotalResults: 3,
+        attemptCount: 1,
+        startedAt: new Date("2026-11-09T13:33:35.000Z"),
+        completedAt: new Date("2026-11-09T13:33:54.000Z"),
+      },
+    });
+    const membershipsBefore = await prisma.playerTeamMembership.count();
+    const health = await buildPlayerHealth(prisma);
+    expect(await prisma.playerTeamMembership.count()).toBe(membershipsBefore);
+    const partialAfter = await prisma.historicalImportCheckpoint.findUniqueOrThrow({ where: { id: partial.id } });
+    expect(partialAfter.status).toBe("PARTIAL");
+    expect(partialAfter.pagesCompleted).toBe(1);
+
+    const goals = health.statisticsFields.overall.base.find((item) => item.id === "goals");
+    expect(goals?.nonNullCount).toBe(3);
+    expect(goals?.nullCount).toBe(0);
+    expect(goals?.zeroCount).toBe(1);
+    expect(goals?.completenessPercent).toBe(100);
+    expect(goals?.minimum).toBe(0);
+    expect(goals?.providerField).toBe("goals_overall");
+    expect(goals?.providerFieldMapping).toBe("mapped");
+    const assists = health.statisticsFields.overall.base.find((item) => item.id === "assists");
+    expect(assists?.nonNullCount).toBe(1);
+    expect(assists?.nullCount).toBe(2);
+    expect(assists?.zeroCount).toBe(1);
+    expect(assists?.availability).toBe("PARTIALLY_STORED");
+    const starts = health.statisticsFields.overall.includeStats.find((item) => item.id === "starts");
+    expect(starts?.nonNullCount).toBe(0);
+    expect(starts?.zeroCount).toBe(0);
+    expect(starts?.availability).toBe("UNAVAILABLE");
+    expect(starts?.verification).toBe("EMPIRICALLY_ABSENT");
+    expect(starts?.providerField).toBe("detailed.games_started");
+    const expectedGoals = health.statisticsFields.overall.unverified.find((item) => item.id === "expectedGoals");
+    expect(expectedGoals?.availability).toBe("UNVERIFIED");
+    expect(expectedGoals?.verification).toBe("NOT_MAPPED");
+    expect(health.inspection.clubsWithMappedMemberships).toBe(2);
+    expect(health.inspection.membershipRecords).toBe(4);
+    expect(health.inspection.playersWithMultipleClubMemberships).toBe(1);
+    expect(health.inspection.unresolvedMemberships).toBe(1);
+    expect(health.inspection.ambiguousMemberships).toBe(0);
+    expect(health.inspection.playersWithNoMappedClub).toBe(1);
+    expect(health.inspection.safeHistoricalSnapshots).toBe(0);
+    expect(health.historicalPointInTime.currentObservationIsVerifiedHistorical).toBe(false);
+    expect(health.historicalPointInTime.readyForHistoricalPointInTimeFeatures).toBe(false);
+    expect(health.snapshotsByProvenance.CURRENT_OBSERVATION).toBe(3);
+    expect(health.featureEngineering.usableAsHistoricalPreMatchFeatures).toBe(false);
+    expect(health.featureEngineering.storedAndComplete).toContain("goals");
+    expect(health.featureEngineering.unavailable).toContain("starts");
+    expect(health.featureEngineering.unverified).toContain("expectedGoals");
+    expect(health.checkpoints.duplicateActiveCheckpoints).toBe(false);
+    expect(health.checkpoints.effective.find((item) => item.category === "PLAYER_STATISTICS")?.status).toBe("COMPLETED");
+    expect(health.checkpoints.previousAttempts.some((item) => item.status === "PARTIAL")).toBe(true);
+
+    const report = await buildPlayerCoverage({
+      prisma,
+      leagueManifest: null,
+      currentManifest: [
+        {
+          name: "Premier League",
+          country: "England",
+          competitionExternalId: "England::Premier League",
+          seasons: [{ name: "2026/2027", providerSeasonId: "17146" }],
+        },
+      ],
+      currentSeason: "2026/2027",
+      generatedAt: "2026-11-09T14:00:00.000Z",
+    });
+    const seasons = report.seasons as Array<Record<string, string>>;
+    const premier = seasons.find((row) => row.league === "Premier League" && row.season === "2026/2027");
+    expect(premier?.seasonIdentifier).toBe("AVAILABLE");
+    expect(premier?.playerImportAttempted).toBe("ATTEMPTED");
+    expect(premier?.playerImportCompleted).toBe("COMPLETED");
+    expect(premier?.playerStatistics).toBe("PAGINATION_COMPLETED");
+    expect(premier?.statisticalFieldCoverage).toContain("INCLUDE_STATS_UNAVAILABLE");
+    expect(premier?.statisticalFieldCoverage).not.toContain("ALL_FIELDS");
+    expect(premier?.matchLineups).toBe("NOT_CHECKED");
+    expect(premier?.historicalPointInTime).toBe("NOT_READY");
+    expect(report.pointInTimeConfidence).toBe("CURRENT_OBSERVATION_NOT_VERIFIED_HISTORICAL");
+    expect((report.importReadiness as { readyForHistoricalPointInTimeFeatures: boolean }).readyForHistoricalPointInTimeFeatures).toBe(false);
+    const earlier = seasons.find((row) => row.league === "La Liga" && row.season === "2016/2017");
+    expect(earlier?.playerStatistics).toBe("NOT_CHECKED");
+    expect(earlier?.statisticalFieldCoverage).toBe("NOT_CHECKED");
+    expect(earlier?.historicalPointInTime).toBe("NOT_CHECKED");
+    const markdown = renderPlayerCoverageMarkdown(report);
+    expect(markdown).toContain("PAGINATION_COMPLETED");
+    expect(markdown).toContain("NOT_CHECKED");
+    expect(markdown).toContain("Unique mapped clubs: 2");
+  });
+
   it("builds the league-players request without sending a match-details call by default", async () => {
     const urls: string[] = [];
     const client = new FootyStatsClient({
@@ -609,6 +877,50 @@ async function seedLeague() {
   });
   const run = await prisma.dataIngestionRun.create({ data: { dataSourceId: source.id, status: "RUNNING" } });
   return { source, season, home, away, run };
+}
+
+function storedCheckpoint(input: {
+  id: string;
+  status: StoredCheckpoint["status"];
+  pagesCompleted: number;
+  pagesExpected: number | null;
+  fingerprint: string;
+  createdAt: string;
+  completedAt: string;
+  updatedAt: string;
+}): StoredCheckpoint {
+  return {
+    id: input.id,
+    competitionName: "Premier League",
+    competitionCountry: "England",
+    competitionExternalId: "England::Premier League",
+    seasonName: "2026/2027",
+    seasonExternalId: "17146",
+    category: "PLAYER_STATISTICS",
+    configFingerprint: input.fingerprint,
+    status: input.status,
+    pagesCompleted: input.pagesCompleted,
+    pagesExpected: input.pagesExpected,
+    recordsPersisted: input.pagesCompleted,
+    providerTotalResults: input.pagesExpected === null ? null : 533,
+    attemptCount: 1,
+    lastError: input.status === "PARTIAL" ? "The page cap was reached before pager.max_page." : null,
+    startedAt: new Date(input.createdAt),
+    completedAt: new Date(input.completedAt),
+    updatedAt: new Date(input.updatedAt),
+    createdAt: new Date(input.createdAt),
+    attempts: [
+      {
+        id: `${input.id}-attempt`,
+        status: input.status,
+        startedAt: new Date(input.createdAt),
+        completedAt: new Date(input.completedAt),
+        pagesFetched: input.pagesCompleted,
+        recordsPersisted: input.pagesCompleted,
+        errorMessage: input.status === "PARTIAL" ? "The page cap was reached before pager.max_page." : null,
+      },
+    ],
+  };
 }
 
 function jsonResponse(body: unknown): Response {

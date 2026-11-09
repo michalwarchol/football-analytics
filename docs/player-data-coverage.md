@@ -6,17 +6,21 @@
 - `services/ml/artifacts/player_data/reports/player_coverage.md`
 - `services/ml/artifacts/player_data/reports/player_quality.json`
 
-The command reads the database and the stored league-list manifests. It does not call FootyStats. If no player rows exist, `imported` is false and the quality checks are `NOT_TESTED`. The report does not contain a coverage percentage.
+The command reads the database and the stored league-list manifests. It does not call FootyStats. If no player rows exist, `imported` is false and the quality checks are `NOT_TESTED`.
+
+`pnpm data:players:inspect` reads the same stored rows and prints field completeness, membership diagnostics, and the effective checkpoint. It does not call FootyStats and it does not update player rows, checkpoints, observations, or snapshots.
 
 ## What is documented
 
 `/league-players` and `/player-stats` are documented. The season endpoint is paginated at 200 players and accepts `include=stats` and `max_time`. The field catalog in `apps/api/src/ingestion/players/fields.ts` lists the player-level counts that are mapped, including appearances, minutes, goals, assists, cards, clean sheets, conceded goals, starts, substitutions, key passes, tackles, blocks, clearances, saves, and total expected assists.
 
-These documented fields were not checked against a live response in this phase, so historical player coverage is `NOT_CHECKED` even when a season id is `AVAILABLE` in `data/footystats/season-discovery.json` or `data/footystats/current-season-discovery.json`.
+A stored provider season id is `AVAILABLE` even when no player import has been run. Those seasons stay `NOT_ATTEMPTED` and `NOT_CHECKED`. A league-season whose effective player checkpoint finished every reported page is `PAGINATION_COMPLETED`. That status is not field coverage. `statisticalFieldCoverage` is measured from `PlayerSeasonStatistics` and the stored raw payloads.
+
+Base columns and `include=stats` columns are reported separately. A null stays null. A stored zero counts as present, with its own zero count, and is never treated as missing. A documented `include=stats` key that was requested and is absent from every stored payload is `UNAVAILABLE`. A column whose provider meaning was not confirmed stays `UNVERIFIED`, including when the candidate key is also absent. `CURRENT_OBSERVATION` snapshots stay out of the verified historical count.
 
 ## What is not verified
 
-- Whether this subscription returns `detailed` statistics for 2016/2017 through 2026/2027.
+- Whether this subscription returns `detailed` statistics for seasons that have not been imported. A stored response that requested `include=stats` and contains no `detailed` object makes those mapped columns `UNAVAILABLE` for that import only.
 - The total expected-goals field name. `detailed.xg_per_game_overall` is described as a team figure in the reviewed text, so it is not stored as player xG.
 - Interceptions, save percentage, shot counts, and goals prevented. Those columns stay null.
 - The match-details path and the lineup JSON shape. The parser accepts one object shape for saved payloads and records an issue for any other shape.
@@ -55,4 +59,6 @@ Not safe yet:
 - Target-match lineups, goals, and cards.
 - Inferred injuries or predicted lineups.
 
-Phase 5.3B should start with the one-page Premier League response, confirm which `detailed` keys actually arrive, and only then design leakage-safe features from match appearances rather than from season totals.
+`clubsWithMappedMemberships` counts distinct mapped team ids. A player with a primary club and a loan has two membership rows, so membership records can exceed the player count. Earlier checkpoints stay stored when a later config fingerprint completes the same league-season. The effective status is the completed pagination. `recordsPersisted` on a checkpoint is the last attempt, not the stored player total.
+
+Design leakage-safe features from columns whose stored completeness is known, and only from values whose publication time is strictly before the cutoff. Do not treat a completed page count, a `CURRENT_OBSERVATION` snapshot, or an unavailable `include=stats` column as that evidence.

@@ -30,6 +30,8 @@ pnpm data:players:sync -- --execute --league "Premier League" --season "2026/202
 
 `plan`, `health`, `inspect`, and `coverage` do not call FootyStats and do not write player rows. `sync` without `--execute` is a dry run. Extra pnpm arguments go after `--`.
 
+`inspect` reports each normalized player-season column: total rows, non-null count, null count, completeness, zero count, minimum, maximum, and mean where the value is numeric. Zero is a measured value. `clubsWithMappedMemberships` is the count of distinct mapped team ids. Membership rows, including a second loan club, stay stored. Checkpoints with different config fingerprints are not collapsed: the completed pagination is the effective status, and earlier page-cap rows stay under `previousAttempts`.
+
 A season is not marked `COMPLETED` when `maxPages` or `maxRequests` stops the loop before `pager.max_page`. A later run resumes at the next page. The same raw checksum does not create another observation and does not move `firstObservedAt`. A player who is absent from a later response stays stored.
 
 ## Request budget
