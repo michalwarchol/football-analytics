@@ -29,6 +29,7 @@ export interface PlannedPlayerSeason {
   estimatedMinimumRequests: number;
   estimatedMaximumRequests: number | null;
   limitation: string | null;
+  completedImport: { pagesCompleted: number; pagesExpected: number } | null;
 }
 
 export interface PlayerImportPlan {
@@ -41,6 +42,7 @@ export interface PlayerImportPlan {
   missingProviderSeasonIds: PlannedPlayerSeason[];
   budget: PlayerRequestBudget;
   recommendedFirstImport: typeof RECOMMENDED_FIRST_IMPORT;
+  catalogCombinations: number;
   limitations: string[];
 }
 
@@ -53,15 +55,29 @@ export async function readManifestFile(filePath: string): Promise<ManifestCompet
   }
 }
 
+export function selectPlayerCompetitions<T>(competitions: readonly T[], maxCompetitions: number): T[] {
+  return competitions.slice(0, maxCompetitions);
+}
+
+export function selectPlayerSeasons(seasons: readonly string[], maxSeasons: number, currentSeason: string): string[] {
+  if (seasons.length <= maxSeasons) {
+    return [...seasons];
+  }
+  const earlier = seasons.filter((season) => season !== currentSeason);
+  const preferred = seasons.includes(currentSeason) ? [currentSeason, ...earlier] : [...seasons];
+  return preferred.slice(0, maxSeasons);
+}
+
 export function buildPlayerPlan(input: {
   config: PlayerIngestionConfig;
   leagueManifest: ManifestCompetition[] | null;
   currentManifest: ManifestCompetition[] | null;
   internalSeasonIds?: Map<string, string | null>;
+  completedImports?: Map<string, { pagesCompleted: number; pagesExpected: number }>;
 }): PlayerImportPlan {
   const historical = seasonNamesInRange(HISTORICAL_SEASON_START, HISTORICAL_SEASON_END);
-  const selectedCompetitions = input.config.competitions.slice(0, input.config.maxCompetitions);
-  const selectedSeasons = input.config.seasons.slice(0, input.config.maxSeasons);
+  const selectedCompetitions = selectPlayerCompetitions(input.config.competitions, input.config.maxCompetitions);
+  const selectedSeasons = selectPlayerSeasons(input.config.seasons, input.config.maxSeasons, input.config.currentSeason);
   const selected: PlannedPlayerSeason[] = [];
   const notSelected: PlayerImportPlan["notSelected"] = [];
   for (const competition of selectedCompetitions) {
@@ -81,6 +97,7 @@ export function buildPlayerPlan(input: {
         estimatedMinimumRequests: found?.providerSeasonId ? 1 : 0,
         estimatedMaximumRequests: found?.providerSeasonId ? input.config.maxPages : 0,
         limitation: seasonLimitation(found, input.leagueManifest, input.currentManifest, input.internalSeasonIds, `${competition.country}::${competition.name}::${seasonName}`),
+        completedImport: input.completedImports?.get(key) ?? null,
       };
       selected.push(row);
     }
@@ -97,6 +114,7 @@ export function buildPlayerPlan(input: {
       }
     }
   }
+  const catalogCombinations = input.config.competitions.length * input.config.seasons.length;
   const selectable = selected.filter((row) => row.providerSeasonId && !row.limitation);
   const budget = estimatePlayerRequests({
     selectedSeasons: selectable.length,
@@ -120,12 +138,18 @@ export function buildPlayerPlan(input: {
     missingProviderSeasonIds: selected.filter((row) => !row.providerSeasonId),
     budget,
     recommendedFirstImport: RECOMMENDED_FIRST_IMPORT,
+    catalogCombinations,
     limitations: [
       "Player counts are unknown, so page counts above the first request are unknown.",
       "max_time historical snapshots are not requested. Their semantics are UNVERIFIED.",
       "Individual player-stats and match-detail requests stay at zero unless the config enables them.",
       "A season without a stored provider season id is not requested.",
       "No FootyStats request is made by the plan command.",
+      catalogCombinations > selected.length
+        ? `The configuration lists ${catalogCombinations} league-season combinations. This plan authorizes ${selected.length} because maxCompetitions is ${input.config.maxCompetitions} and maxSeasons is ${input.config.maxSeasons}. Importing every combination requires those limits to be raised explicitly.`
+        : `This plan authorizes all ${catalogCombinations} configured league-season combinations.`,
+      `maxRequests is ${input.config.maxRequests} and maxPages is ${input.config.maxPages}. Another league can need more pages than this cap. A season that stops before pager.max_page stays PARTIAL. A season that is not started after maxRequests stays BLOCKED.`,
+      "A completedImport value means stored pagination for that league-season is already complete. Those pages stay stored while refreshCompleted is false.",
     ],
   };
 }

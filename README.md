@@ -187,7 +187,7 @@ Other commands:
 
 ## Prospective ledger
 
-`pnpm data:players:plan` reads the player config and stored season manifests. It does not call FootyStats. `pnpm data:players:sync` is a dry run until `--execute` is passed and `config/player-ingestion.json` has `enabled` set to true. `pnpm daily` does not add player requests while `playerIngestion.enabled` is false. The storage and leakage rules are in [player data ingestion](docs/player-data-ingestion.md), [player data provenance](docs/player-data-provenance.md), and [player data coverage](docs/player-data-coverage.md).
+`pnpm data:players:plan` reads the player config and stored season manifests. It does not call FootyStats. The config lists five domestic leagues and eleven seasons, and `maxCompetitions` and `maxSeasons` keep an unfiltered plan to one league-season. `pnpm data:players:sync` is a dry run until `--execute` is passed and `config/player-ingestion.json` has `enabled` set to true. `pnpm daily` does not add player requests while `playerIngestion.enabled` is false. The storage and leakage rules are in [player data ingestion](docs/player-data-ingestion.md), [player data provenance](docs/player-data-provenance.md), and [player data coverage](docs/player-data-coverage.md).
 
 `pnpm ml:prospective:evaluate` still defaults to `lead-24h`. Use `pnpm ml:prospective:evaluate -- --policy manual-daily-v1` for the manual ledger. `other_policy` in a `lead-24h` file is the count of rows from another policy, not a failed model.
 

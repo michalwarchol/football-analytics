@@ -4,11 +4,19 @@ import { FootyStatsClient, ProviderRequestError } from "../src/ingestion/footyst
 import { commandArgs } from "../src/cli/historical-commands.js";
 import { mapAvailabilityStatus } from "../src/ingestion/players/availability.js";
 import { estimatePlayerRequests, RECOMMENDED_FIRST_IMPORT } from "../src/ingestion/players/budget.js";
-import { parsePlayerIngestionConfig, playerSyncPermitted, readPlayerIngestionConfig } from "../src/ingestion/players/config.js";
+import {
+  parsePlayerIngestionConfig,
+  parsePlayerSelectionArgs,
+  playerSyncPermitted,
+  readPlayerIngestionConfig,
+  scopePlayerIngestionConfig,
+} from "../src/ingestion/players/config.js";
 import { runPlayerImport, type LeaguePlayerPage, type PlayerPageSource } from "../src/ingestion/players/import.js";
+import { HISTORICAL_SEASON_END, HISTORICAL_SEASON_START, TARGET_LEAGUES } from "../src/ingestion/players/fields.js";
+import { seasonNamesInRange } from "../src/ingestion/historical/config.js";
 import { parseMatchLineup } from "../src/ingestion/players/lineups.js";
 import { normalizeLeaguePlayer, normalizePlayerName } from "../src/ingestion/players/normalize.js";
-import { buildPlayerPlan } from "../src/ingestion/players/plan.js";
+import { buildPlayerPlan, readManifestFile, selectPlayerSeasons } from "../src/ingestion/players/plan.js";
 import { classifyPlayerProvenance, playerSnapshotUsableBeforeCutoff } from "../src/ingestion/players/provenance.js";
 import { assessPlayerQuality } from "../src/ingestion/players/quality.js";
 import {
@@ -77,13 +85,148 @@ describe("player ingestion foundations", () => {
     expect(config.includeMatchDetails).toBe(false);
     expect(config.historicalSnapshots).toBe(false);
     expect(config.maxPages).toBe(3);
-    expect(config.seasons).toEqual(["2026/2027"]);
+    expect(config.maxRequests).toBe(3);
+    expect(config.maxCompetitions).toBe(1);
+    expect(config.maxSeasons).toBe(1);
+    expect(config.competitions).toHaveLength(5);
+    expect(config.seasons).toHaveLength(11);
     expect(currentSeason.playerIngestion?.enabled).toBe(false);
     expect(commandArgs(["--", "--execute", "--league", "Premier League"])).toEqual(["--execute", "--league", "Premier League"]);
     expect(playerSyncPermitted({ currentSeasonEnabled: false, playerConfigEnabled: false, execute: true, fromDaily: true })).toBe(false);
     expect(
       playerSyncPermitted({ currentSeasonEnabled: true, playerConfigEnabled: true, execute: false, fromDaily: true }),
     ).toBe(false);
+    expect(playerSyncPermitted({ currentSeasonEnabled: false, playerConfigEnabled: true, execute: true, fromDaily: true })).toBe(false);
+  });
+
+  it("authorizes one league-season from the five-league catalog and keeps the other 54 unselected", async () => {
+    const config = await readPlayerIngestionConfig(path.join(root, "config/player-ingestion.json"));
+    const currentSeason = JSON.parse(await readFile(path.join(root, "config/current-season.json"), "utf8")) as {
+      season: string;
+      leagues: Array<{ name: string; country: string }>;
+      playerIngestion?: { enabled?: boolean };
+    };
+    const leagueManifest = await readManifestFile(path.join(root, "data/footystats/season-discovery.json"));
+    const currentManifest = await readManifestFile(path.join(root, "data/footystats/current-season-discovery.json"));
+    const configuredSeasons = [...seasonNamesInRange(HISTORICAL_SEASON_START, HISTORICAL_SEASON_END), "2026/2027"];
+    expect(leagueManifest).not.toBeNull();
+    expect(currentManifest).not.toBeNull();
+    expect(config.competitions).toEqual(TARGET_LEAGUES.map((league) => ({ name: league.name, country: league.country })));
+    expect(config.seasons).toEqual(configuredSeasons);
+    expect(config.competitions).toHaveLength(5);
+    expect(config.seasons).toHaveLength(11);
+    expect(new Set(config.seasons).size).toBe(11);
+    expect(selectPlayerSeasons(config.seasons, config.maxSeasons, config.currentSeason)).toEqual(["2026/2027"]);
+
+    const plan = buildPlayerPlan({ config, leagueManifest, currentManifest });
+    expect(plan.providerRequests).toBe(0);
+    expect(plan.dryRun).toBe(true);
+    expect(plan.catalogCombinations).toBe(55);
+    expect(plan.selected).toHaveLength(1);
+    expect(plan.notSelected).toHaveLength(54);
+    expect(plan.selected[0]).toMatchObject({ competitionName: "Premier League", seasonName: "2026/2027", currentSeason: true });
+    expect(plan.notSelected.some((row) => row.competitionName === "Premier League" && row.seasonName === "2016/2017")).toBe(true);
+    expect(plan.budget.oneLeagueSeason).toMatchObject({ minimum: 1, maximum: config.maxPages });
+    expect(plan.budget.fiveCurrentLeagues).toMatchObject({ minimum: 5, maximum: 5 * config.maxPages });
+    expect(plan.budget.historicalFiveLeagues).toMatchObject({ minimum: 50, maximum: 50 * config.maxPages });
+    expect(plan.budget.historicalSnapshotRequests.maximum).toBe(0);
+    expect(plan.budget.individualPlayerRequests.maximum).toBe(0);
+    expect(plan.budget.matchDetailRequests.maximum).toBe(0);
+    expect(plan.limitations.join(" ")).toContain("PARTIAL");
+
+    const laLiga = buildPlayerPlan({
+      config: scopePlayerIngestionConfig(config, { leagues: ["La Liga"], seasons: ["2026/2027"] }),
+      leagueManifest,
+      currentManifest,
+    });
+    expect(laLiga.selected).toHaveLength(1);
+    expect(laLiga.catalogCombinations).toBe(1);
+    expect(laLiga.selected[0]).toMatchObject({ competitionName: "La Liga", country: "Spain", seasonName: "2026/2027", currentSeason: true });
+    expect(laLiga.selected[0]?.providerSeasonId).toMatch(/^\d+$/);
+
+    const bundesliga = buildPlayerPlan({
+      config: scopePlayerIngestionConfig(config, { leagues: ["Bundesliga"], seasons: ["2022/2023"] }),
+      leagueManifest,
+      currentManifest,
+    });
+    expect(bundesliga.selected).toHaveLength(1);
+    expect(bundesliga.selected[0]).toMatchObject({
+      competitionName: "Bundesliga",
+      country: "Germany",
+      seasonName: "2022/2023",
+      currentSeason: false,
+    });
+    expect(bundesliga.selected[0]?.providerSeasonId).toMatch(/^\d+$/);
+
+    const raw = JSON.parse(await readFile(path.join(root, "config/player-ingestion.json"), "utf8")) as Record<string, unknown>;
+    const authorized = parsePlayerIngestionConfig({ ...raw, maxCompetitions: 5, maxSeasons: 11 });
+    const full = buildPlayerPlan({ config: authorized, leagueManifest, currentManifest });
+    expect(full.selected).toHaveLength(55);
+    expect(full.missingProviderSeasonIds).toEqual([]);
+    expect(new Set(full.selected.map((row) => `${row.country}::${row.competitionName}::${row.seasonName}`)).size).toBe(55);
+    for (const row of full.selected) {
+      const source = row.currentSeason ? currentManifest : leagueManifest;
+      const competition = source?.find((item) => item.name === row.competitionName && item.country === row.country);
+      const season = competition?.seasons.find((item) => item.name === row.seasonName);
+      expect(row.providerSeasonId).toBe(season?.providerSeasonId);
+      expect(season?.providerSeasonId).toMatch(/^\d+$/);
+    }
+    const multiple = scopePlayerIngestionConfig(parsePlayerIngestionConfig({ ...raw, maxCompetitions: 2, maxSeasons: 2 }), {
+      leagues: ["La Liga", "Serie A"],
+      seasons: ["2022/2023", "2023/2024"],
+    });
+    expect(multiple.competitions.map((competition) => competition.name)).toEqual(["La Liga", "Serie A"]);
+    expect(multiple.seasons).toEqual(["2022/2023", "2023/2024"]);
+    expect(buildPlayerPlan({ config: multiple, leagueManifest, currentManifest }).selected).toHaveLength(4);
+
+    expect(() => scopePlayerIngestionConfig(config, { leagues: ["La Liga"] })).toThrow(/maxSeasons/);
+    expect(() => scopePlayerIngestionConfig(config, { seasons: ["2026/2027"] })).toThrow(/maxCompetitions/);
+    expect(() => scopePlayerIngestionConfig(config, { leagues: TARGET_LEAGUES.map((league) => league.name), seasons: config.seasons })).toThrow(/maxCompetitions/);
+    expect(() => scopePlayerIngestionConfig(config, { leagues: ["FA Cup"], seasons: ["2026/2027"] })).toThrow(/not in the player ingestion config/);
+    expect(() => parsePlayerIngestionConfig({ provider: "footystats", competitions: [{ name: "FA Cup", country: "England" }], seasons: ["2026/2027"] })).toThrow(/FA Cup/);
+    expect(() =>
+      parsePlayerIngestionConfig({
+        provider: "footystats",
+        competitions: [{ name: "Premier League", country: "England" }],
+        seasons: ["2026/2027", "2026/2027"],
+      }),
+    ).toThrow(/Duplicate seasons/);
+    expect(parsePlayerSelectionArgs(["--", "--league", "La Liga", "--season", "2026/2027"])).toMatchObject({
+      execute: false,
+      leagues: ["La Liga"],
+      seasons: ["2026/2027"],
+    });
+    expect(parsePlayerSelectionArgs(["--league", "Bundesliga", "--league", "Ligue 1", "--season", "2022/2023", "--execute"])).toMatchObject({
+      execute: true,
+      leagues: ["Bundesliga", "Ligue 1"],
+      seasons: ["2022/2023"],
+    });
+
+    const daily = buildPlayerPlan({
+      config: parsePlayerIngestionConfig({
+        ...raw,
+        seasons: [currentSeason.season],
+        competitions: currentSeason.leagues.slice(0, config.maxCompetitions),
+      }),
+      leagueManifest,
+      currentManifest,
+    });
+    expect(currentSeason.playerIngestion?.enabled).toBe(false);
+    expect(daily.selected).toHaveLength(1);
+    expect(daily.selected[0]).toMatchObject({ competitionName: "Premier League", seasonName: "2026/2027" });
+    const dry = await runPlayerImport(prisma, {
+      config,
+      planRows: [planRow("season-id")],
+      execute: false,
+      source: {
+        async fetchLeaguePlayers() {
+          throw new Error("The dry run tried to call the provider.");
+        },
+      },
+    });
+    expect(dry.executed).toBe(false);
+    expect(dry.providerRequests).toBe(0);
+    expect(dry.results[0]?.status).toBe("SKIPPED");
   });
 
   it("does not call the provider on a dry run or when ingestion is disabled", async () => {
@@ -293,6 +436,92 @@ describe("player ingestion foundations", () => {
     });
     expect(invalid.results[0]?.status).toBe("FAILED");
     expect(invalid.results[0]?.reason).toContain("not valid JSON");
+  });
+
+  it("keeps a completed league-season import when the catalog fingerprint changes", async () => {
+    const seeded = await seedLeague();
+    const observedAt = new Date("2026-11-09T12:00:00.000Z");
+    const calls: number[] = [];
+    const first = await runPlayerImport(prisma, {
+      config: ingestionConfig({
+        enabled: true,
+        maxPages: 1,
+        maxRequests: 3,
+        refreshCompleted: false,
+        competitions: [{ name: "Premier League", country: "England" }],
+        seasons: ["2026/2027"],
+      }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: trackingSource(calls, [page([player(1, "Bukayo Saka")], 1)]),
+      now: observedAt,
+    });
+    expect(first.results[0]?.status).toBe("COMPLETED");
+    expect(calls).toEqual([1]);
+    const before = {
+      players: await prisma.player.count(),
+      statistics: await prisma.playerSeasonStatistics.count(),
+      observations: await prisma.playerDataObservation.count(),
+      snapshots: await prisma.playerStatisticsSnapshot.count(),
+    };
+    const observation = await prisma.playerDataObservation.findFirstOrThrow({ where: { externalPlayerId: "1" } });
+    calls.length = 0;
+    const again = await runPlayerImport(prisma, {
+      config: ingestionConfig({
+        enabled: true,
+        maxPages: 3,
+        maxRequests: 3,
+        refreshCompleted: false,
+        competitions: TARGET_LEAGUES.map((league) => ({ name: league.name, country: league.country })),
+        seasons: [...seasonNamesInRange(HISTORICAL_SEASON_START, HISTORICAL_SEASON_END), "2026/2027"],
+      }),
+      planRows: [planRow(seeded.season.id)],
+      execute: true,
+      source: {
+        async fetchLeaguePlayers() {
+          calls.push(99);
+          throw new Error("completed pages must not be requested");
+        },
+      },
+      now: new Date("2026-11-10T12:00:00.000Z"),
+    });
+    expect(again.providerRequests).toBe(0);
+    expect(again.results[0]?.status).toBe("SKIPPED");
+    expect(again.results[0]?.pagesCompleted).toBe(1);
+    expect(again.results[0]?.pagesExpected).toBe(1);
+    expect(calls).toEqual([]);
+    expect(await prisma.player.count()).toBe(before.players);
+    expect(await prisma.playerSeasonStatistics.count()).toBe(before.statistics);
+    expect(await prisma.playerDataObservation.count()).toBe(before.observations);
+    expect(await prisma.playerStatisticsSnapshot.count()).toBe(before.snapshots);
+    const reread = await prisma.playerDataObservation.findFirstOrThrow({ where: { externalPlayerId: "1" } });
+    expect(reread.firstObservedAt.toISOString()).toBe(observation.firstObservedAt.toISOString());
+    expect(reread.firstObservedAt.toISOString()).toBe(observedAt.toISOString());
+    expect(await prisma.historicalImportCheckpoint.count({ where: { category: "PLAYER_STATISTICS" } })).toBe(1);
+    expect(await prisma.historicalImportCheckpoint.count({ where: { category: "PLAYER_STATISTICS", status: "COMPLETED" } })).toBe(1);
+  });
+
+  it("stops at maxRequests and leaves the unfinished season partial", async () => {
+    const seeded = await seedLeague();
+    const calls: number[] = [];
+    const result = await runPlayerImport(prisma, {
+      config: ingestionConfig({ enabled: true, maxPages: 2, maxRequests: 1, refreshCompleted: false }),
+      planRows: [
+        planRow(seeded.season.id),
+        { ...planRow(seeded.season.id), seasonName: "2022/2023", currentSeason: false, providerSeasonId: "2012" },
+      ],
+      execute: true,
+      source: trackingSource(calls, [page([player(1, "One")], 2)]),
+      now: new Date("2026-11-09T12:00:00.000Z"),
+    });
+    expect(result.providerRequests).toBe(1);
+    expect(result.results[0]?.status).toBe("PARTIAL");
+    expect(result.results[1]?.status).toBe("BLOCKED");
+    expect(result.results[1]?.reason).toContain("maxRequests");
+    expect(calls).toEqual([1]);
+    const checkpoint = await prisma.historicalImportCheckpoint.findFirst({ where: { seasonExternalId: "1625", category: "PLAYER_STATISTICS" } });
+    expect(checkpoint?.status).toBe("PARTIAL");
+    expect(await prisma.historicalImportCheckpoint.count({ where: { seasonExternalId: "2012" } })).toBe(0);
   });
 
   it("refuses reconstructed and unpublished snapshots as pre-match features", () => {
@@ -799,6 +1028,7 @@ function planRow(seasonId: string) {
     estimatedMinimumRequests: 1,
     estimatedMaximumRequests: 2,
     limitation: null,
+    completedImport: null,
   };
 }
 

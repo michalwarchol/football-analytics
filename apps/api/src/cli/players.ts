@@ -1,7 +1,12 @@
 import { createPrismaClient, type PrismaClient } from "@football-analytics/database";
-import { parseArgs } from "node:util";
-import { commandArgs, loadRepoEnv, repoPath } from "./historical-commands.js";
-import { readPlayerIngestionConfig } from "../ingestion/players/config.js";
+import { loadRepoEnv, repoPath } from "./historical-commands.js";
+import {
+  parsePlayerSelectionArgs,
+  PlayerScopeError,
+  readPlayerIngestionConfig,
+  scopePlayerIngestionConfig,
+  type PlayerIngestionConfig,
+} from "../ingestion/players/config.js";
 import { runPlayerImport, type PlayerPageSource } from "../ingestion/players/import.js";
 import { buildPlayerPlan, readManifestFile, type PlannedPlayerSeason } from "../ingestion/players/plan.js";
 import { buildPlayerCoverage, buildPlayerHealth, writePlayerCoverage } from "../ingestion/players/report.js";
@@ -17,31 +22,22 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
     return 2;
   }
   loadRepoEnv();
-  const { values } = parseArgs({
-    args: commandArgs(argv),
-    options: {
-      config: { type: "string", default: repoPath("config/player-ingestion.json") },
-      execute: { type: "boolean", default: false },
-      league: { type: "string" },
-      season: { type: "string" },
-    },
-  });
-  const config = await readPlayerIngestionConfig(values.config);
-  const scoped = {
-    ...config,
-    competitions: values.league
-      ? config.competitions.filter((competition) => competition.name === values.league)
-      : config.competitions,
-    seasons: values.season ? config.seasons.filter((season) => season === values.season) : config.seasons,
-  };
-  if ((values.league && scoped.competitions.length === 0) || (values.season && scoped.seasons.length === 0)) {
-    console.error("The requested league or season is not in the player ingestion config.");
-    return 2;
+  const selection = parsePlayerSelectionArgs(argv);
+  const config = await readPlayerIngestionConfig(selection.configPath ?? repoPath("config/player-ingestion.json"));
+  let scoped: PlayerIngestionConfig;
+  try {
+    scoped = scopePlayerIngestionConfig(config, selection);
+  } catch (error) {
+    if (error instanceof PlayerScopeError) {
+      console.error(error.message);
+      return 2;
+    }
+    throw error;
   }
   const leagueManifest = await readManifestFile(repoPath(scoped.leagueManifest));
   const currentManifest = await readManifestFile(repoPath(scoped.currentManifest));
   if (name === "plan") {
-    if (values.execute) {
+    if (selection.execute) {
       console.error("data:players:plan never calls the provider and never writes player rows.");
       return 2;
     }
@@ -52,7 +48,7 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
   const prisma = createPrismaClient();
   try {
     if (name === "health" || name === "inspect") {
-      if (values.execute) {
+      if (selection.execute) {
         console.error("data:players:health only reads the database. It does not call FootyStats.");
         return 2;
       }
@@ -61,7 +57,7 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
       return 0;
     }
     if (name === "coverage") {
-      if (values.execute) {
+      if (selection.execute) {
         console.error("data:players:coverage only reads stored data and manifests. It does not call FootyStats.");
         return 2;
       }
@@ -77,7 +73,7 @@ async function run(name: string | undefined, argv: string[]): Promise<number> {
       return 0;
     }
     const plan = await planWithDatabase(scoped, leagueManifest, currentManifest, prisma);
-    if (!values.execute || !scoped.enabled) {
+    if (!selection.execute || !scoped.enabled) {
       const preview = await runPlayerImport(prisma, { config: scoped, planRows: plan.selected, execute: false, source: forbiddenSource() });
       console.log(JSON.stringify({ plan, import: preview, providerRequests: 0 }, null, 2));
       console.log("Dry run only. No league-players request was sent. Set enabled to true and pass --execute to import.");
@@ -131,12 +127,34 @@ async function planWithDatabase(
     for (const row of base.selected) {
       internalSeasonIds.set(`${row.country}::${row.competitionName}::${row.seasonName}`, await findSeasonId(prisma, row));
     }
-    return buildPlayerPlan({ config, leagueManifest, currentManifest, internalSeasonIds });
+    const completedImports = await readCompletedPlayerImports(prisma);
+    return buildPlayerPlan({ config, leagueManifest, currentManifest, internalSeasonIds, completedImports });
   } finally {
     if (owned) {
       await prisma.$disconnect();
     }
   }
+}
+
+async function readCompletedPlayerImports(
+  prisma: PrismaClient,
+): Promise<Map<string, { pagesCompleted: number; pagesExpected: number }>> {
+  const stored = await prisma.historicalImportCheckpoint.findMany({
+    where: { category: "PLAYER_STATISTICS", status: "COMPLETED" },
+    select: { competitionCountry: true, competitionName: true, seasonName: true, pagesCompleted: true, pagesExpected: true },
+  });
+  const completed = new Map<string, { pagesCompleted: number; pagesExpected: number }>();
+  for (const row of stored) {
+    if (row.pagesExpected === null || row.pagesCompleted < row.pagesExpected) {
+      continue;
+    }
+    const key = `${row.competitionCountry}::${row.competitionName}::${row.seasonName}`;
+    const current = completed.get(key);
+    if (!current || row.pagesCompleted > current.pagesCompleted) {
+      completed.set(key, { pagesCompleted: row.pagesCompleted, pagesExpected: row.pagesExpected });
+    }
+  }
+  return completed;
 }
 
 async function findSeasonId(prisma: PrismaClient, row: PlannedPlayerSeason): Promise<string | null> {

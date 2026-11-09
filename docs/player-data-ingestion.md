@@ -4,6 +4,10 @@ This phase stores player identity, season statistics, and match lineups. It does
 
 No player request runs unless `config/player-ingestion.json` has `enabled` set to true and the command is `pnpm data:players:sync -- --execute`. `pnpm daily` does not call `/league-players` while `config/current-season.json` has `playerIngestion.enabled` set to false.
 
+The player config lists five domestic leagues and eleven seasons, 2016/2017 through 2026/2027. That is the catalog. `maxCompetitions` and `maxSeasons` stay at 1, so a command without `--league` and `--season` authorizes the current season of the first configured league, Premier League 2026/2027. Passing only one of those filters is rejected while the other axis is larger than its limit, so a single flag cannot expand the run to every configured season or league. Repeat `--league` or `--season` to name more than one value. Importing all 55 combinations requires `maxCompetitions` 5 and `maxSeasons` 11 in the config, plus an explicit request budget. `maxRequests` stays 3 until that budget is raised. A season that stops before `pager.max_page` remains `PARTIAL`.
+
+Premier League 2026/2027 already has a completed 3/3 player checkpoint. A later catalog uses a different config fingerprint. The importer still recognizes that completed pagination and does not request those pages again while `refreshCompleted` is false. `historicalSnapshots` stays false. A stored season id does not make historical player statistics safe for a pre-match feature.
+
 ## Endpoints
 
 The client reuses the existing FootyStats authentication, interval, retry, and redaction behavior.
@@ -20,12 +24,17 @@ The client reuses the existing FootyStats authentication, interval, retry, and r
 
 ```bash
 pnpm data:players:plan
+pnpm data:players:plan -- --league "La Liga" --season "2026/2027"
+pnpm data:players:plan -- --league "Bundesliga" --season "2022/2023"
 pnpm data:players:health
 pnpm data:players:inspect
 pnpm data:players:coverage
 pnpm data:players:sync
-pnpm data:players:sync -- --execute
 pnpm data:players:sync -- --execute --league "Premier League" --season "2026/2027"
+pnpm data:players:sync -- --execute --league "La Liga" --season "2026/2027"
+pnpm data:players:sync -- --execute --league "Serie A" --season "2026/2027"
+pnpm data:players:sync -- --execute --league "Bundesliga" --season "2026/2027"
+pnpm data:players:sync -- --execute --league "Ligue 1" --season "2026/2027"
 ```
 
 `plan`, `health`, `inspect`, and `coverage` do not call FootyStats and do not write player rows. `sync` without `--execute` is a dry run. Extra pnpm arguments go after `--`.
@@ -44,7 +53,7 @@ The player total is unknown until a page is fetched, so the plan reports a minim
 | Five current leagues at one page each | minimum 5 | 0 | 0 | 0 |
 | Five leagues, 2016/2017–2025/2026, one page each | minimum 50 | 0 | 0 | 0 until semantics are verified |
 
-The recommended first authorized import is one Premier League 2026/2027 page: set `enabled` to true, keep `maxRequests` and `maxPages` at 1, then run `pnpm data:players:sync -- --execute`. That run is partial if the provider reports more than one page.
+The completed Premier League 2026/2027 import used three pages for 533 players. `maxPages` and `maxRequests` are 3 so one scoped import can repeat that size. Another league can need a different page count. The plan therefore reports a minimum of one request per selected season and a maximum of `maxPages` per selected season until the provider returns `pager.max_page`. Raise both limits explicitly before authorizing a larger batch. The committed values do not assume that three pages finish every league.
 
 ## Identity
 

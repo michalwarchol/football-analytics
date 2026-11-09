@@ -78,6 +78,27 @@ export async function runPlayerImport(
   const results: PlayerImportSeasonResult[] = [];
   let requests = 0;
   for (const row of input.planRows) {
+    if (!input.config.refreshCompleted && row.competitionExternalId && row.providerSeasonId) {
+      const completed = await findReusableCompletedPlayerCheckpoint(prisma, {
+        dataSourceId: dataSource.id,
+        competitionExternalId: row.competitionExternalId,
+        seasonExternalId: row.providerSeasonId,
+      });
+      if (completed) {
+        results.push({
+          competitionName: row.competitionName,
+          seasonName: row.seasonName,
+          providerSeasonId: row.providerSeasonId,
+          status: "SKIPPED",
+          requests: 0,
+          pagesCompleted: completed.pagesCompleted,
+          pagesExpected: completed.pagesExpected,
+          playersSeen: 0,
+          reason: "A completed player checkpoint already covers this league-season. refreshCompleted is false, so those pages were not requested again.",
+        });
+        continue;
+      }
+    }
     if (requests >= input.config.maxRequests) {
       results.push(blocked(row, "maxRequests was reached. This season was not requested."));
       continue;
@@ -214,6 +235,26 @@ export async function runPlayerImport(
     });
   }
   return { executed: true, providerRequests: requests, results, totals };
+}
+
+async function findReusableCompletedPlayerCheckpoint(
+  prisma: PrismaClient,
+  input: { dataSourceId: string; competitionExternalId: string; seasonExternalId: string },
+): Promise<{ pagesCompleted: number; pagesExpected: number } | null> {
+  const rows = await prisma.historicalImportCheckpoint.findMany({
+    where: {
+      dataSourceId: input.dataSourceId,
+      competitionExternalId: input.competitionExternalId,
+      seasonExternalId: input.seasonExternalId,
+      category: "PLAYER_STATISTICS",
+      status: "COMPLETED",
+    },
+    select: { pagesCompleted: true, pagesExpected: true },
+  });
+  const completed = rows.filter(
+    (row): row is { pagesCompleted: number; pagesExpected: number } => row.pagesExpected !== null && row.pagesCompleted >= row.pagesExpected,
+  );
+  return completed.sort((left, right) => right.pagesCompleted - left.pagesCompleted)[0] ?? null;
 }
 
 async function ensureFootyStatsSource(prisma: PrismaClient): Promise<{ id: string }> {
