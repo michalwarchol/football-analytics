@@ -29,7 +29,9 @@ Each row is still an immutable prospective observation. The identity is match, d
 - Elo `1.0.0` with Elo `1.1.0`
 - XGBoost `1.1.0` with Elo `1.1.0`
 
-A pair is strictly comparable only when both rows are active, on time, on the same policy, created within 120 seconds for `manual-daily-v1`, and tied to the same feature snapshot. A different snapshot is counted as a limited comparison and is not given a strict log loss. Another policy never enters the sample.
+A pair is strictly comparable only when both rows are active, on time, on the same policy, created within 120 seconds for `manual-daily-v1`, and, for two versions of the same model family, tied to the same feature snapshot. A same-family snapshot mismatch is a limited comparison and has no strict log loss. XGBoost and Elo do not need identical feature vectors. That cross-family difference is reported on its own and is not called a strict comparison. Another policy never enters the sample.
+
+`completed_fixtures` and `pending_fixtures` count unique fixtures. `comparison_pair_count` counts the configured pairs. `model_prediction_count` counts prediction rows. Those units are not added together. Calibration totals are stored per model version. An outcome count is the number of strictly comparable observations of that class for that version, and the probability sum belongs to the same version.
 
 Log loss and Brier score are null when no completed pair exists. They are not stored as zero. An uncertainty interval is withheld until 30 strictly comparable completed matches exist. Five or ten matches do not establish that a version is better, and nothing in this report promotes a model.
 

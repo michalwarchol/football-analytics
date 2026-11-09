@@ -79,6 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     promote.add_argument("--confirm", action="store_true")
     rollback = sub.add_parser("rollback")
     rollback.add_argument("--confirm", action="store_true")
+    coverage = sub.add_parser("coverage")
+    coverage.add_argument("--start", default="2026-11-07")
+    coverage.add_argument("--end", default="2026-11-08")
+    coverage.add_argument("--policy", default="manual-daily-v1")
+    coverage.add_argument("--season", default="2026/2027")
+    coverage.add_argument("--reference", default="2026-11-06T23:24:00+00:00")
+    coverage.add_argument("--output", default=str(ROOT / "services" / "ml" / "artifacts" / "prospective" / "reports"))
     parsed = parser.parse_args(args)
     _load_env(ROOT / ".env")
     if parsed.command == "freeze":
@@ -111,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         return _promote(parsed)
     if parsed.command == "rollback":
         return _rollback(parsed)
+    if parsed.command == "coverage":
+        return _coverage(parsed)
     return 2
 
 
@@ -861,6 +870,52 @@ def _write_named_report(path: Path, payload: dict[str, object]) -> None:
     from football_analytics_ml.prospective.operations import write_json
 
     write_json(path, payload)
+
+
+def _coverage(parsed: object) -> int:
+    from datetime import date
+
+    from football_analytics_ml.prospective.weekend_coverage import load_weekend_coverage, render_weekend_markdown
+
+    database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        print("DATABASE_URL is not set.", file=sys.stderr)
+        return 2
+    start = date.fromisoformat(str(parsed.start))  # type: ignore[attr-defined]
+    end = date.fromisoformat(str(parsed.end))  # type: ignore[attr-defined]
+    reference = datetime.fromisoformat(str(parsed.reference))  # type: ignore[attr-defined]
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    engine = create_read_only_engine(database_url)
+    report = load_weekend_coverage(
+        engine,
+        season_name=str(parsed.season),  # type: ignore[attr-defined]
+        policy_name=str(parsed.policy),  # type: ignore[attr-defined]
+        start_date=start,
+        end_date=end,
+        reference_time=reference,
+        as_of=datetime.now(timezone.utc),
+    )
+    output = Path(str(parsed.output))  # type: ignore[attr-defined]
+    output.mkdir(parents=True, exist_ok=True)
+    stem = f"weekend-coverage-{start.isoformat()}_{end.isoformat()}"
+    json_path = output / f"{stem}.json"
+    markdown_path = output / f"{stem}.md"
+    json_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
+    markdown_path.write_text(render_weekend_markdown(report), encoding="utf-8")
+    print(
+        json.dumps(
+            {
+                "json": str(json_path),
+                "markdown": str(markdown_path),
+                "provider_requests": report["provider_requests"],
+                "footystats_called": False,
+                "target_fixtures": report["target_fixtures"],
+            },
+            indent=2,
+        )
+    )
+    return 0
 
 
 def _ledger(policy: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:

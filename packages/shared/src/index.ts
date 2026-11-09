@@ -25,6 +25,9 @@ export interface Page<T> {
   page: number;
   pageSize: number;
   total: number;
+  totalPages?: number;
+  hasNext?: boolean;
+  hasPrevious?: boolean;
 }
 
 export interface CompetitionSummary {
@@ -198,6 +201,7 @@ export interface PredictionSummary {
   actualOutcome: "H" | "D" | "A" | null;
   resultStatus: MatchStatus | null;
   evaluationEligible: boolean | null;
+  matchesActiveFilter?: boolean;
 }
 
 export interface FixtureModelComparison {
@@ -243,18 +247,85 @@ export interface UpcomingPredictionReport {
   scheduledAutomatically: false;
 }
 
+export type FixtureEvaluationStatus = "evaluated" | "pending" | "not_evaluable";
+export type FixtureSupersessionStatus = "active" | "partially_superseded" | "superseded";
+
 export interface PredictionFixtureGroup {
+  groupId: string;
   matchId: string;
+  competitionId: string;
   competitionName: string;
+  seasonName: string;
   homeTeamName: string;
   awayTeamName: string;
   kickoffTime: string;
+  scheduledKickoffTime: string;
+  policyName: string;
   matchStatus: MatchStatus;
   actualResult: { homeGoals: number; awayGoals: number } | null;
   actualOutcome: "H" | "D" | "A" | null;
   pending: boolean;
+  evaluationStatus: FixtureEvaluationStatus;
+  exclusionReason: string | null;
+  predictionCount: number;
+  activeModelCount: number;
+  modelVersions: string[];
+  missingModelVersions: string[];
+  dataFreshness: FreshnessStatus | null;
+  supersessionStatus: FixtureSupersessionStatus;
   predictions: PredictionSummary[];
   comparison: FixtureModelComparison[];
+}
+
+export interface FixtureGroupPage extends Page<PredictionFixtureGroup> {
+  totalPages: number;
+  hasNext: boolean;
+  hasPrevious: boolean;
+  totalPredictionRows: number;
+  countUnit: "fixture_groups";
+}
+
+export interface ProspectiveLedgerSummary {
+  policyName: string | null;
+  operationalPolicy: string;
+  policiesInResult: string[];
+  filtersIndependentOfPage: true;
+  fixtureGroups: number;
+  uniqueMatches: number;
+  predictionRows: number;
+  completedFixtures: number;
+  pendingFixtures: number;
+  unresolvedFixtures: number;
+  fullModelCoverageFixtures: number;
+  incompleteModelCoverageFixtures: number;
+  availableModelVersions: Array<{
+    modelName: string;
+    modelVersion: string;
+    predictionRole: "PRIMARY" | "SHADOW";
+    policyName: string;
+  }>;
+  modelPerformance: Array<{
+    modelName: string;
+    modelVersion: string;
+    predictionRole: "PRIMARY" | "SHADOW";
+    policyName: string;
+    evaluatedFixtures: number;
+    predictionRows: number;
+    logLoss: number | null;
+    brierScore: number | null;
+    accuracy: number | null;
+    sampleLimitation: string;
+  }>;
+  populationsDiffer: boolean;
+  countUnits: {
+    fixtureGroups: "match_policy_and_scheduled_kickoff";
+    uniqueMatches: "match_id";
+    predictionRows: "prediction_rows";
+    completedFixtures: "fixture_groups_with_an_eligible_outcome";
+    pendingFixtures: "fixture_groups_still_scheduled_live_or_postponed";
+    fullModelCoverageFixtures: "fixture_groups_with_four_active_model_versions";
+  };
+  statement: string;
 }
 
 export interface DeployedModelSummary {
@@ -277,11 +348,17 @@ export interface ProspectiveEvaluationSummary {
   excluded: number;
   perModel: Array<{
     modelName: string;
+    modelVersion: string | null;
+    predictionRole: "PRIMARY" | "SHADOW" | null;
+    policyName: string;
     matches: number;
+    predictionRows: number;
     logLoss: number | null;
     brierScore: number | null;
     accuracy: number | null;
   }>;
+  pendingPredictionRows: number;
+  ambiguousModelVersions: number;
   comparisonMatches: number;
   unverifiedPredictions: number;
   stalePredictions: number;

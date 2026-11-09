@@ -136,10 +136,14 @@ Read-only routes:
 - `GET /api/statistics/overview`
 - `GET /api/fixtures/upcoming`
 - `GET /api/predictions`
+- `GET /api/predictions/fixtures`
+- `GET /api/predictions/summary`
 - `GET /api/predictions/opportunities`
 - `GET /api/predictions/:id`
 - `GET /api/predictions/evaluation`
 - `GET /api/models/prospective`
+
+`GET /api/predictions/fixtures` pages through fixture groups. `page` defaults to 1 and `pageSize` is 10, 20, or 50. `total` counts groups of match, policy, and scheduled kickoff. Filters are `view` (`upcoming`, `results`, `all`), `competitionId`, `from`, `to`, `matchStatus`, `policy`, `model`, `modelVersion`, `role`, and `sort`. A date without a time uses Europe/Warsaw. A model filter selects fixtures and still returns the other stored versions. `GET /api/predictions/summary` repeats those filters without paging. Log loss and Brier score on that summary name the model version, the policy, and the evaluated fixture count.
 
 Match listing accepts `page`, `pageSize` (max 100), `status`, `competitionId`, `seasonId`, `teamId`, `from`, `to`, and `search`. Imports are CLI-only.
 
@@ -186,6 +190,8 @@ Other commands:
 `pnpm data:current:plan` only reads discovery manifests. `pnpm data:current:sync --execute` imports 2026/2027 competitions that the manifest marks available. `pnpm ml:prospective:predict` is a dry run of the `lead-24h` policy. `--execute` stores those probabilities with the real clock time.
 
 `pnpm daily:check` previews the separate `manual-daily-v1` horizon (kickoff 6 to 48 hours away, five domestic leagues) without a provider call and without writing probabilities. The check report names the next fixtures, the UTC eligibility window, and a recommended time to run `pnpm daily` again. That recommendation is not a scheduler. `pnpm daily` synchronizes the current season, then stores that policy only when the sync succeeded and the fetch is fresh. It does not start cron or systemd. Shadow candidates `xgboost_c` `1.1.0` and `elo` `1.1.0` stay unused unless `--shadow` is passed or `shadow.enabled` is true. Promotion is a separate confirmed command. The difference between the two policies, the summary fields, and the recovery rules are in [docs/prospective-operations.md](docs/prospective-operations.md), [docs/prospective-monitoring.md](docs/prospective-monitoring.md), [docs/production-model-refit.md](docs/production-model-refit.md), and [docs/shadow-model-evaluation.md](docs/shadow-model-evaluation.md).
+
+The `/predictions` dashboard is the place to page through that ledger, compare the stored model versions, and read a result only after a regulation score is attached. `pnpm ml:prospective:coverage` writes a database-only coverage report for a weekend. It does not call FootyStats.
 
 The frozen XGBoost C and Elo versions and the monitoring reports are also described in [docs/prospective-predictions.md](docs/prospective-predictions.md), [docs/model-deployment.md](docs/model-deployment.md), and [docs/model-monitoring.md](docs/model-monitoring.md).
 
