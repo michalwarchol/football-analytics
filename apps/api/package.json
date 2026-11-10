@@ -32,7 +32,8 @@
     "players:health": "tsx src/cli/players.ts health",
     "players:sync": "tsx src/cli/players.ts sync",
     "players:coverage": "tsx src/cli/players.ts coverage",
-    "players:inspect": "tsx src/cli/players.ts inspect"
+    "players:inspect": "tsx src/cli/players.ts inspect",
+    "players:max-time": "tsx src/cli/max-time-experiment.ts"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",

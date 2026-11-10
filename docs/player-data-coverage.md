@@ -24,7 +24,7 @@ Base columns and `include=stats` columns are reported separately. A null stays n
 - The total expected-goals field name. `detailed.xg_per_game_overall` is described as a team figure in the reviewed text, so it is not stored as player xG.
 - Interceptions, save percentage, shot counts, and goals prevented. Those columns stay null.
 - The match-details path and the lineup JSON shape. The parser accepts one object shape for saved payloads and records an issue for any other shape.
-- Every `max_time` question in [player data provenance](player-data-provenance.md).
+- Every `max_time` question in [player data provenance](player-data-provenance.md). Premier League 2026/2027 now has six stored pages and a post-execution state of zero missing pages. `pnpm data:players:max-time` reuses those pages and does not call the provider. The Premier League 2022/2023 dry run is separate and is not an authorization to fetch. A matching `max_time` body is still not a contemporaneous observation. See [historical player features](historical-player-features.md).
 
 ## What is unavailable
 

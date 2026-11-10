@@ -26,7 +26,7 @@ End-of-season totals, appearances in the match being predicted, later transfers,
 
 ## max_time
 
-The league-players documentation says `max_time` is a UNIX timestamp and that the response contains statistics as of that time. This repository has not compared two authorized responses, so the behavior is `UNVERIFIED`. The offline questions are in `MAX_TIME_VALIDATION_CASES`:
+The league-players documentation says `max_time` is a UNIX timestamp and that the response contains statistics as of that time. Premier League 2026/2027 has been compared at two cutoffs with every page the pager reported. No provider publication time was returned, so production behavior stays `UNVERIFIED`. The offline questions are in `MAX_TIME_VALIDATION_CASES`:
 
 1. Does it change every statistic?
 2. Does it change which players are returned?
@@ -38,7 +38,46 @@ The league-players documentation says `max_time` is a UNIX timestamp and that th
 8. Do age, rank, and `detailed` rates follow the same cutoff?
 9. Does a later identical `max_time` request change the checksum?
 
-Until those checks have been run with an authorized key, a `max_time` row stays `RECONSTRUCTED_HISTORICAL_SNAPSHOT`. `historicalSnapshots` cannot be enabled in the config.
+Until those checks have been run with an authorized key, a `max_time` row stays `RECONSTRUCTED_HISTORICAL_SNAPSHOT`. `historicalSnapshots` cannot be enabled in the config. The Premier League 2026/2027 comparison has now stored every page the pager reported. That result is chronologically plausible and still not a contemporaneous observation, because the provider did not return a publication time.
+
+## max_time experiment
+
+`pnpm data:players:max-time` plans the Premier League 2026/2027 comparison and does not call FootyStats. It reuses every valid response already stored under `services/ml/artifacts/player_data/experiments/max-time/`. A stored page is identified by its checksum. A checksum mismatch is reported and the file is not replaced.
+
+The report keeps three separate views. `preExecutionPlan` is the missing-page list before any request in that process. `executionSummary` is what that process sent, including pages it skipped because they were already stored. `postExecutionState` is calculated again after the inventory is reloaded. A completed run reports zero missing pages in the post-execution state. A later run does not request those pages. The six stored responses are season `17146`. They are not reused for another season.
+
+The documented parameter is a base-10 UNIX timestamp in seconds. The client sends `max_time` that way. October 1, 2026 00:00 UTC is `1790812800`. November 1, 2026 00:00 UTC is `1793491200`. Milliseconds and ISO-8601 strings are rejected before a request. A response that uses this parameter stays `RECONSTRUCTED_HISTORICAL_SNAPSHOT` with semantics `UNVERIFIED` until a provider publication time exists. `max_time` by itself is not that publication time, and this experiment does not invent one.
+
+| Snapshot | Source | Requests |
+| --- | --- | --- |
+| A | `GET /league-players`, `include=stats`, `max_time=1790812800`, pages 1–3 | Stored. A later dry run requests 0 pages |
+| B | `GET /league-players`, `include=stats`, `max_time=1793491200`, pages 1–3 | Stored. A later dry run requests 0 pages |
+| C | Stored `CURRENT_OBSERVATION` rows collected on 2026-11-09, when that clock is present | 0 |
+
+```text
+pnpm data:players:max-time
+```
+
+`--execute` alone does not refresh a stored page and does not fetch a later page. `--budget` is the successful-request cap, not a page count that can grow. A plan larger than the cap is rejected before the first request. The allow-list is only the missing Premier League 2026/2027 pages. Another competition, season, or page is not added from the pager of a different response. The next historical plan is Premier League 2022/2023 and is described in [historical player features](historical-player-features.md). Its command writes a separate plan and does not replace these six files.
+
+The stock `FootyStatsClient` still has no shared HTTP cap, so the experiment will not use it alone. Raw files stay out of `PlayerSeasonStatistics`. `firstObservedAt`, `publishedAt`, and the current provenance are not rewritten.
+
+The comparison matches provider player ids, including when the page order changes. It reports players compared, players whose statistics changed, players whose statistics did not change, players excluded because a value is missing, the number of individual field changes, the changes by field, and whether the example list was truncated. A field-change count is not a player count. Zero appearances stay zero. Null stays null. A decrease is recorded and is not relabeled as a correction without match-level evidence.
+
+Stored fixtures can show that a `last_match_timestamp` is after the cutoff, and they can show that an appearance count is above the club's dated fixture count. They do not, by themselves, verify a season total. If `PlayerMatchStatistics` does not identify the player, the match-history checks stay `UNVERIFIED`.
+
+## Research trust levels
+
+These four labels are how the experiment report describes trust. Only the first two exist in production provenance. The report does not write the other two, and it does not train on them.
+
+| Label | Meaning | Stored by this experiment |
+| --- | --- | --- |
+| `CURRENT_OBSERVATION` | The current-season rows already in the database | No. They are read and left unchanged |
+| `RECONSTRUCTED_HISTORICAL_SNAPSHOT` | `max_time` was requested and no publication time was supplied | Yes, as an unverified experiment file only |
+| `CHRONOLOGICALLY_VALIDATED_RECONSTRUCTION` | Proposed when complete pages pass the chronological checks. It is not a publication time | No |
+| `VERIFIED_CONTEMPORANEOUS_OBSERVATION` | A provider publication time is strictly before the cutoff | No. `max_time` does not grant it |
+
+A last-match time at or before the cutoff shows that the returned totals exclude later matches. It does not show that the provider published those totals before the cutoff. `published_before_cutoff` stays `UNVERIFIED` without a provider publication time. Players absent from a loaded page are not treated as missing from the season. The report is `services/ml/artifacts/player_data/reports/max-time-validation.json` and the matching Markdown file. These files are not training data, and this command does not change the XGBoost or Elo models.
 
 ## Availability
 

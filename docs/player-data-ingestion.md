@@ -35,7 +35,11 @@ pnpm data:players:sync -- --execute --league "La Liga" --season "2026/2027"
 pnpm data:players:sync -- --execute --league "Serie A" --season "2026/2027"
 pnpm data:players:sync -- --execute --league "Bundesliga" --season "2026/2027"
 pnpm data:players:sync -- --execute --league "Ligue 1" --season "2026/2027"
+pnpm data:players:max-time
+pnpm data:players:max-time -- --execute
 ```
+
+`data:players:max-time` is a separate dry-run. It does not enable `historicalSnapshots` and it does not call FootyStats unless `--execute` is present. The budget and the report are described in [player data provenance](player-data-provenance.md).
 
 `plan`, `health`, `inspect`, and `coverage` do not call FootyStats and do not write player rows. `sync` without `--execute` is a dry run. Extra pnpm arguments go after `--`.
 
