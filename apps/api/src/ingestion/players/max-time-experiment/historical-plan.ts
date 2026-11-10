@@ -1,8 +1,10 @@
 import path from "node:path";
+import { compareMaxTimeSnapshots } from "./compare.js";
 import type { ExperimentInventory } from "./inventory.js";
 import { planHistoricalPages, type PaginationPlan, type PlannedPageRequest } from "./pagination-plan.js";
 import { maxTimeQueryValue } from "./format.js";
 import type { MatchLevelEvidence } from "./historical-evidence.js";
+import { snapshotFromLeaguePlayersPages, type ProviderPlayerPage } from "./parse.js";
 import {
   HISTORICAL_COMPLETION_CEILING,
   HISTORICAL_EXPERIMENT_KEY,
@@ -11,7 +13,8 @@ import {
   PREMIER_LEAGUE_2022_SCOPE,
   type ExperimentScope,
 } from "./scope.js";
-import type { SeasonFixture, SeasonResolution, ValidationStatus } from "./types.js";
+import type { SeasonFixture, SeasonResolution, SnapshotCoverage, ValidationCheck, ValidationStatus } from "./types.js";
+import type { StatisticalSummary } from "./statistics.js";
 
 export const HISTORICAL_DRY_RUN_COMMAND =
   "pnpm data:players:max-time -- --season 2022/2023 --cutoff-a 2022-10-01T00:00:00.000Z --cutoff-b 2023-03-01T00:00:00.000Z";
@@ -50,6 +53,52 @@ export interface AcquisitionEstimate {
   preparation: string;
 }
 
+export interface HistoricalExecutionAccount {
+  plannedBeforeExecution: PlannedPageRequest[];
+  requestsExecuted: number;
+  httpRequests: number;
+  responsesSavedThisRun: number;
+  responsesValidated: number;
+  responsesReusedFromCache: number;
+  responsesRejectedByValidation: number;
+  requestsRequiredForPageOneCompletion: number;
+  requestsRequiredForDiscoveredPages: number;
+  invalidResponsesCountedAsCached: 0;
+}
+
+export interface HistoricalSnapshotSummary {
+  label: "A" | "B";
+  playerCount: number;
+  coverage: SnapshotCoverage;
+  maxPage: number | null;
+  totalResults: number | null;
+  returnedCount: number | null;
+  pagesLoaded: number[];
+  requestedCutoff: string | null;
+  maxTimeParameter: string | null;
+  publishedAt: null;
+  provenance: "RECONSTRUCTED_HISTORICAL_SNAPSHOT";
+  semantics: "UNVERIFIED";
+}
+
+export interface HistoricalPageComparison {
+  snapshots: HistoricalSnapshotSummary[];
+  matchingProviderPlayerIds: string[];
+  statisticalSummary: StatisticalSummary;
+  statisticalChanges: string[];
+  checks: ValidationCheck[];
+  missingFields: string[];
+  paginationLimitations: string[];
+  laterMatchExclusion: ValidationStatus;
+  publishedBeforeCutoff: ValidationStatus;
+  historicalReconstructionConfidence: ValidationStatus;
+  completeSeasonCoverage: boolean;
+  contemporaneousObservation: false;
+  eligibleForTraining: false;
+  publicationTimestampPresent: false;
+  pageOneIsSeasonPopulation: false;
+}
+
 export interface HistoricalSeasonPlan {
   experiment: "footystats-max-time-historical";
   phase: "5.3B.1c";
@@ -76,6 +125,8 @@ export interface HistoricalSeasonPlan {
   maximumHttpAttemptsIncludingRetries: number;
   completionCeiling: typeof HISTORICAL_COMPLETION_CEILING;
   cachedResponses: PaginationPlan["availableResponses"];
+  execution: HistoricalExecutionAccount;
+  pageComparison: HistoricalPageComparison | null;
   protectedExperimentResponsesReused: 0;
   output: {
     reportJson: string;
@@ -344,6 +395,27 @@ export function buildHistoricalSeasonPlan(input: {
   const windowA = cutoffs.windows.find((window) => window.label === "A");
   const windowB = cutoffs.windows.find((window) => window.label === "B");
   const maximumSuccessfulRequests = Math.min(plannedPageOneRequests.length, HISTORICAL_PAGE_ONE_CEILING.successfulRequests);
+  const storedPageOne = (["A", "B"] as const).filter((label) => pagination.availableResponses.some((page) => page.label === label && page.page === 1 && page.maxPage !== null));
+  const paginationUncertainty = storedPageOne.length === 2
+    ? `Page 1 is stored for both cutoffs. Later pages reported by the pager and not authorized: ${pagination.missingPages.map((page) => `${page.label} page ${page.page}`).join(", ") || "none"}. The page-1 command does not fetch them. The 2026/2027 page count is not copied into this budget.`
+    : "max_page is unknown until page 1 of each cutoff is stored. Later pages are not part of the authorized command. The 2026/2027 experiment observed 3 pages, and that count is not copied into this budget.";
+  const pageComparison = buildHistoricalPageComparison({
+    inventory: input.inventory,
+    seasonId,
+    fixtures: input.fixtures,
+  });
+  const execution: HistoricalExecutionAccount = {
+    plannedBeforeExecution: plannedPageOneRequests,
+    requestsExecuted: 0,
+    httpRequests: 0,
+    responsesSavedThisRun: 0,
+    responsesValidated: pagination.availableResponses.length,
+    responsesReusedFromCache: pagination.availableResponses.length,
+    responsesRejectedByValidation: input.inventory.files.filter((file) => file.problems.length > 0).length,
+    requestsRequiredForPageOneCompletion: plannedPageOneRequests.length,
+    requestsRequiredForDiscoveredPages: pagination.missingPages.length,
+    invalidResponsesCountedAsCached: 0,
+  };
   return {
     experiment: "footystats-max-time-historical",
     phase: "5.3B.1c",
@@ -364,13 +436,14 @@ export function buildHistoricalSeasonPlan(input: {
     seasonIdAgreement: resolved.agreement,
     cutoffs,
     pagination,
-    paginationUncertainty:
-      "max_page is unknown until page 1 of each cutoff is stored. Later pages are not part of the authorized command. The 2026/2027 experiment observed 3 pages, and that count is not copied into this budget.",
+    paginationUncertainty,
     plannedPageOneRequests,
     maximumSuccessfulRequests,
     maximumHttpAttemptsIncludingRetries: maximumSuccessfulRequests * HISTORICAL_PAGE_ONE_CEILING.maxAttemptsPerRequest,
     completionCeiling: HISTORICAL_COMPLETION_CEILING,
     cachedResponses: pagination.availableResponses,
+    execution,
+    pageComparison,
     protectedExperimentResponsesReused: 0,
     output: {
       reportJson: path.join(input.reportDirectory, `${HISTORICAL_REPORT_STEM}.json`),
@@ -378,7 +451,7 @@ export function buildHistoricalSeasonPlan(input: {
       rawResponses: input.experimentDirectory,
     },
     evidence: input.evidence,
-    pointInTime: pointInTimeChecks(input.evidence),
+    pointInTime: pointInTimeChecks(input.evidence, pageComparison),
     provenance: {
       persistedLabel: "RECONSTRUCTED_HISTORICAL_SNAPSHOT",
       chronologicallyValidatedLabel: "CHRONOLOGICALLY_VALIDATED_RECONSTRUCTION",
@@ -437,7 +510,9 @@ export function renderHistoricalSeasonPlan(plan: HistoricalSeasonPlan): string {
     ),
     "",
     `Cached responses for this season: ${plan.cachedResponses.length}. Responses reused from the 2026/2027 directory: ${plan.protectedExperimentResponsesReused}.`,
+    `Execution account: planned before this process ${plan.execution.plannedBeforeExecution.length}, executed ${plan.execution.requestsExecuted}, saved ${plan.execution.responsesSavedThisRun}, validated ${plan.execution.responsesValidated}, reused from cache ${plan.execution.responsesReusedFromCache}, rejected ${plan.execution.responsesRejectedByValidation}, page 1 still required ${plan.execution.requestsRequiredForPageOneCompletion}, discovered pages still required ${plan.execution.requestsRequiredForDiscoveredPages}. Invalid responses counted as cache: ${plan.execution.invalidResponsesCountedAsCached}.`,
     `Planned page-1 calls: ${plan.plannedPageOneRequests.map((page) => `${page.label} page ${page.page}`).join(", ") || "none"}.`,
+    ...comparisonLines(plan.pageComparison),
     `Maximum successful requests: ${plan.maximumSuccessfulRequests}. Maximum HTTP attempts, including retries: ${plan.maximumHttpAttemptsIncludingRetries}.`,
     `Pagination: ${plan.paginationUncertainty}`,
     `Completion ceiling, not authorized: ${plan.completionCeiling.successfulRequests} successful requests and ${plan.completionCeiling.httpAttemptsIncludingRetries} HTTP attempts.`,
@@ -458,10 +533,21 @@ export function renderHistoricalSeasonPlan(plan: HistoricalSeasonPlan): string {
     `- Dry run: \`${plan.commands.dryRun}\``,
     `- Future authorized page 1: \`${plan.commands.authorizedPageOne}\``,
     "",
-    plan.executionBlocked ? `Blocked: ${plan.blockedReason}` : "The dry run is ready. Execution still requires the authorized command.",
+    closingLine(plan),
     "",
   ];
   return lines.join("\n");
+}
+
+function closingLine(plan: HistoricalSeasonPlan): string {
+  if (plan.executionBlocked) {
+    return `Blocked: ${plan.blockedReason}`;
+  }
+  const pageOneStored = (["A", "B"] as const).every((label) => plan.cachedResponses.some((page) => page.label === label && page.page === 1));
+  if (pageOneStored && plan.plannedPageOneRequests.length === 0) {
+    return "Page 1 is already stored and was not requested again. Later pages reported by the pager stay unauthorized. The stored rows remain reconstructed and are not training data.";
+  }
+  return "The dry run is ready. Execution still requires the authorized command.";
 }
 
 export function directoriesAreSeparate(experimentDirectory: string, protectedDirectory: string): boolean {
@@ -490,8 +576,155 @@ export function defaultHistoricalDirectories(repoRoot: string): {
   };
 }
 
-function pointInTimeChecks(evidence: MatchLevelEvidence): HistoricalSeasonPlan["pointInTime"] {
+function comparisonLines(comparison: HistoricalPageComparison | null): string[] {
+  if (!comparison) {
+    return ["No validated historical page was loaded, so player totals were not compared."];
+  }
+  const counts = comparison.snapshots.map((snapshot) => `${snapshot.label} ${snapshot.playerCount} players, coverage ${snapshot.coverage}, max_page ${snapshot.maxPage ?? "missing"}, total ${snapshot.totalResults ?? "missing"}`).join(". ");
+  const summary = comparison.statisticalSummary;
+  return [
+    `Stored page comparison: ${counts}.`,
+    `Matching provider player ids: ${comparison.matchingProviderPlayerIds.length}. Changed statistics: ${summary.playersWithChangedStatistics}. Unchanged: ${summary.playersWithUnchangedStatistics}. Excluded for missing values: ${summary.playersExcludedForMissingValues}. Field changes: ${summary.totalFieldChanges}.`,
+    `Later-match exclusion: ${comparison.laterMatchExclusion}. Published before cutoff: ${comparison.publishedBeforeCutoff}. Historical reconstruction confidence: ${comparison.historicalReconstructionConfidence}.`,
+    "Page 1 is not the season population. No publication time is present. The comparison does not make these rows contemporaneous or eligible for training.",
+  ];
+}
+
+function buildHistoricalPageComparison(input: {
+  inventory: ExperimentInventory;
+  seasonId: string | null;
+  fixtures: SeasonFixture[];
+}): HistoricalPageComparison | null {
+  if (!input.seasonId) {
+    return null;
+  }
+  const grouped = new Map<"A" | "B", Array<{ requestedPage: number; page: ProviderPlayerPage; fetchedAt: string; requestedCutoff: string; maxTimeParameter: string }>>();
+  for (const stored of input.inventory.pages.filter((page) => page.seasonId === input.seasonId)) {
+    const payload = providerPage(stored.payload);
+    if (!payload) {
+      continue;
+    }
+    const group = grouped.get(stored.label) ?? [];
+    group.push({
+      requestedPage: stored.page,
+      page: payload,
+      fetchedAt: stored.fetchedAt,
+      requestedCutoff: stored.requestedCutoff,
+      maxTimeParameter: stored.maxTimeParameter,
+    });
+    grouped.set(stored.label, group);
+  }
+  const snapshots = (["A", "B"] as const).flatMap((label) => {
+    const group = grouped.get(label);
+    const first = group?.[0];
+    if (!group || !first || group.some((page) => page.requestedCutoff !== first.requestedCutoff || page.maxTimeParameter !== first.maxTimeParameter)) {
+      return [];
+    }
+    const fetchedAt = group.map((page) => page.fetchedAt).sort();
+    return [
+      snapshotFromLeaguePlayersPages({
+        label,
+        requestedCutoff: first.requestedCutoff,
+        maxTimeParameter: first.maxTimeParameter,
+        fetchedAt: fetchedAt.at(-1) ?? first.fetchedAt,
+        firstObservedAt: fetchedAt[0] ?? first.fetchedAt,
+        pages: group.map((page) => ({ requestedPage: page.requestedPage, page: page.page })),
+      }),
+    ];
+  });
+  if (snapshots.length === 0) {
+    return null;
+  }
+  const comparison = compareMaxTimeSnapshots({
+    snapshots,
+    fixtures: input.fixtures,
+    firstAppearances: [],
+    knownTransfers: [],
+    matchParticipation: [],
+    datedMemberships: [],
+    executed: true,
+  });
+  return {
+    snapshots: snapshots.flatMap((snapshot) =>
+      snapshot.label === "A" || snapshot.label === "B"
+        ? [{
+      label: snapshot.label,
+      playerCount: snapshot.players.length,
+      coverage: snapshot.coverage,
+      maxPage: snapshot.pagination?.maxPage ?? null,
+      totalResults: snapshot.pagination?.totalResults ?? null,
+      returnedCount: snapshot.pagination?.returnedCount ?? null,
+      pagesLoaded: snapshot.pagesLoaded,
+      requestedCutoff: snapshot.requestedCutoff,
+      maxTimeParameter: snapshot.maxTimeParameter,
+      publishedAt: null,
+      provenance: "RECONSTRUCTED_HISTORICAL_SNAPSHOT" as const,
+      semantics: "UNVERIFIED" as const,
+    }]
+        : [],
+    ),
+    matchingProviderPlayerIds: comparison.matchingPlayerIds,
+    statisticalSummary: comparison.statisticalSummary,
+    statisticalChanges: comparison.statisticalChanges,
+    checks: comparison.checks,
+    missingFields: comparison.missingFields,
+    paginationLimitations: comparison.paginationLimitations,
+    laterMatchExclusion: comparison.laterMatchExclusion,
+    publishedBeforeCutoff: comparison.publishedBeforeCutoff,
+    historicalReconstructionConfidence: comparison.historicalReconstructionConfidence,
+    completeSeasonCoverage: comparison.completeSeasonCoverage,
+    contemporaneousObservation: false,
+    eligibleForTraining: false,
+    publicationTimestampPresent: false,
+    pageOneIsSeasonPopulation: false,
+  };
+}
+
+function providerPage(payload: unknown): ProviderPlayerPage | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+  if (!Array.isArray((payload as ProviderPlayerPage).data)) {
+    return null;
+  }
+  return payload as ProviderPlayerPage;
+}
+
+function pointInTimeChecks(evidence: MatchLevelEvidence, comparison: HistoricalPageComparison | null): HistoricalSeasonPlan["pointInTime"] {
   const missing = evidence.limitation !== null;
+  if (comparison) {
+    const status = (id: string): ValidationStatus | "NOT_RUN" => comparison.checks.find((item) => item.id === id)?.status ?? "NOT_RUN";
+    const detail = (id: string, fallback: string): string => comparison.checks.find((item) => item.id === id)?.detail ?? fallback;
+    return [
+      { id: "player_identity_stability", status: status("player_identities"), detail: detail("player_identities", "Provider player ids were not compared.") },
+      { id: "chronological_consistency", status: status("matches_after_requested_cutoff"), detail: detail("matches_after_requested_cutoff", "last_match_timestamp was not compared with the cutoff.") },
+      { id: "cumulative_statistics", status: status("unexpected_cumulative_decreases"), detail: detail("unexpected_cumulative_decreases", "Cumulative decreases were not compared.") },
+      { id: "last_match_timestamps", status: status("invalid_timestamps"), detail: detail("invalid_timestamps", "last_match_timestamp was not parsed.") },
+      {
+        id: "historical_team_membership",
+        status: "UNVERIFIED",
+        detail: evidence.datedMemberships > 0 ? "Dated memberships exist and were not used to relabel this page-1 comparison." : "No dated membership covers the cutoff. A current club id is not historical evidence.",
+      },
+      {
+        id: "future_match_exclusion",
+        status: missing ? "UNVERIFIED" : status("future_match_inclusion"),
+        detail: "Individual player match participation is unavailable. A last_match_timestamp at or before the cutoff is not a publication time.",
+      },
+      { id: "missing_values", status: status("missing_fields"), detail: detail("missing_fields", "Null stays null.") },
+      {
+        id: "player_population_changes",
+        status: comparison.completeSeasonCoverage ? "PASS" : "PARTIAL",
+        detail: `Matching provider player ids on the loaded pages: ${comparison.matchingProviderPlayerIds.length}. Page 1 is not the season population.`,
+      },
+      { id: "pagination", status: status("pagination_inconsistencies"), detail: detail("pagination_inconsistencies", "The pager was not checked.") },
+      { id: "provider_corrections", status: "NOT_RUN", detail: "The stored response was not requested again, so a provider correction cannot be observed." },
+      {
+        id: "reconstructed_snapshot_is_not_contemporaneous",
+        status: "PASS",
+        detail: "A validated max_time file stays a reconstructed snapshot. Publication time is not fabricated, and the row is not eligible for training.",
+      },
+    ];
+  }
   return [
     { id: "player_identity_stability", status: "NOT_RUN", detail: "No historical snapshot has been requested, so provider player ids were not compared." },
     { id: "chronological_consistency", status: "NOT_RUN", detail: "Chronology can be tested only after both cutoffs are stored." },

@@ -197,6 +197,22 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
           paginationUncertainty: result.plan.paginationUncertainty,
           completionCeiling: result.plan.completionCeiling,
           cachedResponses: result.plan.cachedResponses.length,
+          execution: result.plan.execution,
+          pageComparison: result.plan.pageComparison
+            ? {
+                snapshots: result.plan.pageComparison.snapshots,
+                matchingProviderPlayerIds: result.plan.pageComparison.matchingProviderPlayerIds.length,
+                statisticalSummary: result.plan.pageComparison.statisticalSummary,
+                laterMatchExclusion: result.plan.pageComparison.laterMatchExclusion,
+                publishedBeforeCutoff: result.plan.pageComparison.publishedBeforeCutoff,
+                historicalReconstructionConfidence: result.plan.pageComparison.historicalReconstructionConfidence,
+                completeSeasonCoverage: result.plan.pageComparison.completeSeasonCoverage,
+                contemporaneousObservation: result.plan.pageComparison.contemporaneousObservation,
+                eligibleForTraining: result.plan.pageComparison.eligibleForTraining,
+                publicationTimestampPresent: result.plan.pageComparison.publicationTimestampPresent,
+                pageOneIsSeasonPopulation: result.plan.pageComparison.pageOneIsSeasonPopulation,
+              }
+            : null,
           evidence: result.plan.evidence,
           recommendation: result.plan.recommendation,
           output: result.plan.output,
@@ -213,6 +229,9 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
     );
     if (!parsed.execute) {
       console.log("Dry run only. No FootyStats request was sent. The 2026/2027 experiment files were not modified.");
+    }
+    if (parsed.execute && result.plan.executionBlocked) {
+      return 2;
     }
     return 0;
   } catch (error) {

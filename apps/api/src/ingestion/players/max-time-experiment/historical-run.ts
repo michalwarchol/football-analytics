@@ -6,7 +6,7 @@ import {
   type AllowListedLeaguePlayersTransport,
   type CompletionBudget,
 } from "./budget.js";
-import { loadExperimentInventory } from "./inventory.js";
+import { loadExperimentInventory, type ExperimentInventoryExpectations } from "./inventory.js";
 import { pageRequestKey } from "./pagination-plan.js";
 import { snapshotFromLeaguePlayersPage, type ProviderPlayerPage } from "./parse.js";
 import { preserveExperimentResponse } from "./preserve.js";
@@ -14,6 +14,7 @@ import {
   buildHistoricalSeasonPlan,
   directoriesAreSeparate,
   renderHistoricalSeasonPlan,
+  type HistoricalExecutionAccount,
   type HistoricalSeasonPlan,
 } from "./historical-plan.js";
 import type { MatchLevelEvidence } from "./historical-evidence.js";
@@ -56,8 +57,11 @@ export async function runHistoricalSeasonExperiment(input: {
   if (!directoriesAreSeparate(input.experimentDirectory, input.protectedExperimentDirectory)) {
     throw new ExperimentBudgetError("The historical experiment must not use the 2026/2027 experiment directory. No provider request was sent.");
   }
-  let inventory = input.inventory ?? (await loadExperimentInventory(input.experimentDirectory));
+  const expectations: ExperimentInventoryExpectations = { cutoffA: input.scope.cutoffA, cutoffB: input.scope.cutoffB };
+  let inventory = input.inventory ?? (await loadExperimentInventory(input.experimentDirectory, expectations));
   let plan = buildHistoricalSeasonPlan({ ...input, inventory });
+  const plannedBeforeExecution = plan.plannedPageOneRequests;
+  const validatedBefore = new Set(plan.cachedResponses.map((page) => pageKey(page)));
   let providerRequests = 0;
   let httpRequests = 0;
   if (input.execute) {
@@ -136,7 +140,7 @@ export async function runHistoricalSeasonExperiment(input: {
         providerRequests += 1;
       }
       httpRequests = transport.attemptsUsed() - started;
-      inventory = await loadExperimentInventory(input.experimentDirectory);
+      inventory = await loadExperimentInventory(input.experimentDirectory, expectations);
       plan = buildHistoricalSeasonPlan({ ...input, inventory });
     }
     plan = {
@@ -146,6 +150,17 @@ export async function runHistoricalSeasonExperiment(input: {
       providerRequests,
       httpRequests,
       executionAuthorized: true,
+      execution: executionAccount({
+        plannedBeforeExecution,
+        requestsExecuted: providerRequests,
+        httpRequests,
+        responsesSavedThisRun: providerRequests,
+        responsesValidated: plan.cachedResponses.length,
+        responsesReusedFromCache: plan.cachedResponses.filter((page) => validatedBefore.has(pageKey(page))).length,
+        responsesRejectedByValidation: inventory.files.filter((file) => file.problems.length > 0).length,
+        requestsRequiredForPageOneCompletion: plan.plannedPageOneRequests.length,
+        requestsRequiredForDiscoveredPages: plan.pagination.missingPages.length,
+      }),
     };
   }
   await writeHistoricalPlan(plan, input.reportDirectory);
@@ -155,6 +170,14 @@ export async function runHistoricalSeasonExperiment(input: {
     httpRequests,
     productionWrites: { playerSeasonStatistics: 0, provenanceReclassifications: 0, timestampRewrites: 0, prospectivePredictions: 0 },
   };
+}
+
+function pageKey(page: { seasonId: string; label: string; page: number; maxTimeParameter: string }): string {
+  return `${page.seasonId}:${page.label}:${page.page}:${page.maxTimeParameter}`;
+}
+
+function executionAccount(account: Omit<HistoricalExecutionAccount, "invalidResponsesCountedAsCached">): HistoricalExecutionAccount {
+  return { ...account, invalidResponsesCountedAsCached: 0 };
 }
 
 async function writeHistoricalPlan(plan: HistoricalSeasonPlan, directory: string): Promise<void> {

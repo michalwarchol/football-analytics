@@ -8,6 +8,8 @@ Premier League 2026/2027 has six immutable `max_time` responses under `services/
 
 Premier League 2022/2023 is season id `7704` in both the database and `data/footystats/season-discovery.json`. The stored fixture window runs from 5 August 2022 through 28 May 2023, with 380 finished matches. 1 October 2022 and 1 March 2023 sit inside that window.
 
+Two page-1 responses for that season are stored under `services/ml/artifacts/player_data/experiments/max-time-2022-2023/`. Snapshot A is 1 October 2022 (`max_time=1664582400`) and snapshot B is 1 March 2023 (`max_time=1677628800`). The inventory checks those cutoffs. It does not apply the 2026/2027 constants, and a file from season `17146` is not a cache hit. Both files stay `RECONSTRUCTED_HISTORICAL_SNAPSHOT` with semantics `UNVERIFIED`. The provider body does not include a publication time.
+
 The same season has no `PlayerMatchStatistics` rows, no dated player memberships, and no player-season rows. Its 380 raw match payloads have no lineup, bench, appearance, minutes, goal, assist, or substitution field. A fixture kickoff is not a player appearance. A current club is not historical membership.
 
 ## Three clocks
@@ -34,7 +36,7 @@ The project covers five leagues and ten completed seasons, 2016/2017 through 202
 
 Completed historical responses are cached by checksum and are not refreshed. A provider correction needs a new explicit budget and a new file. Current-season observations keep their existing import cadence. The rejected pattern is one request per player per fixture.
 
-Strategy C is the practical next step. Strategy A is the bulk source if the 2022/2023 page-1 comparison shows that `max_time` changes historical totals. Strategy B waits until a match-detail path is confirmed and still must not be priced per player per fixture.
+Strategy C is the practical next step. The page-1 pair is now stored. Strategy A remains the bulk source only if a later, separately authorized page set still shows that `max_time` changes historical totals. Strategy B waits until a match-detail path is confirmed and still must not be priced per player per fixture.
 
 ## Premier League 2022/2023 dry run
 
@@ -42,16 +44,18 @@ Strategy C is the practical next step. Strategy A is the bulk source if the 2022
 pnpm data:players:max-time -- --season 2022/2023 --cutoff-a 2022-10-01T00:00:00.000Z --cutoff-b 2023-03-01T00:00:00.000Z
 ```
 
-That command sends no provider request. The plan is written to `services/ml/artifacts/player_data/reports/max-time-2022-2023-plan.json`. Future raw responses, if an operator later authorizes them, go to `services/ml/artifacts/player_data/experiments/max-time-2022-2023/`.
+That command sends no provider request. It revalidates the two stored page-1 files and writes `services/ml/artifacts/player_data/reports/max-time-2022-2023-plan.json`. A checksum or cutoff mismatch quarantines the file. An invalid file is not a cached page, and the command does not replace the stored bytes.
 
-`max_page` is unknown until page 1 returns. The prepared authorization is therefore page 1 only:
+The authorized page-1 command, already used once, was:
 
 ```text
 pnpm data:players:max-time -- --season 2022/2023 --cutoff-a 2022-10-01T00:00:00.000Z --cutoff-b 2023-03-01T00:00:00.000Z --execute --authorize-historical --budget 2
 ```
 
-The maximum is 2 successful requests and 4 HTTP attempts, including one retry on each. A larger budget is rejected before the first request. Later pages are not included. A completion ceiling of 8 successful requests and 16 HTTP attempts is recorded and is not authorized.
+That budget was 2 successful requests and 4 HTTP attempts, including one retry on each. A larger budget is rejected before the first request. Page 1 is now stored: snapshot A reports `max_page` 3 and 526 players, snapshot B reports `max_page` 4 and 662 players, and each file contains 200 rows. The pager therefore leaves 5 later pages unauthorized: A pages 2–3 and B pages 2–4. A completion ceiling of 8 successful requests and 16 HTTP attempts is recorded and is not authorized.
 
 ## Toward player-aware XGBoost
 
-Keep `xgboost_c` and the Elo model unchanged. After an authorized page-1 comparison, review whether the October and March totals differ and whether `last_match_timestamp` stays at or before the requested cutoff. If they do, build an offline research table from those reconstructed rows and score it without replacing the deployed model. If they do not, do not buy the wider snapshot grid. Production features still require a publication time strictly before kickoff. Prospective player features, if added later, come from observations collected before kickoff rather than from backdated season totals.
+Keep `xgboost_c` and the Elo model unchanged. On the stored page 1, 200 provider player ids match, 171 differ on at least one compared field, 5 are unchanged, and 24 are excluded because a compared value is missing. No paired cumulative total decreased. Every present `last_match_timestamp` is before its cutoff, and the latest values are 18 September 2022 and 25 February 2023. Some players with appearances have no `last_match_timestamp`, so later-match exclusion stays `PARTIAL`. The nested `detailed` object is absent. Published-before-cutoff stays `UNVERIFIED`, and historical reconstruction confidence stays `PARTIAL`.
+
+Page 1 is not the season population, so this comparison does not justify a research table or the wider snapshot grid by itself. The missing five pages would need a new explicit budget. Production features still require a publication time strictly before kickoff. Prospective player features, if added later, come from observations collected before kickoff rather than from backdated season totals.
