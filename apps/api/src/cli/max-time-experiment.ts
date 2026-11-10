@@ -15,7 +15,7 @@ import {
   historicalScopeFromCutoffs,
   providerSeasonIdFromManifest,
 } from "../ingestion/players/max-time-experiment/historical-plan.js";
-import { runHistoricalSeasonExperiment } from "../ingestion/players/max-time-experiment/historical-run.js";
+import { historicalExecutionExitCode, runHistoricalSeasonExperiment } from "../ingestion/players/max-time-experiment/historical-run.js";
 import { createPrismaMaxTimeReader, readPremierLeagueSeasonByName, readSeasonFixtures, unavailableReader } from "../ingestion/players/max-time-experiment/read-current.js";
 import { runMaxTimeExperiment } from "../ingestion/players/max-time-experiment/run.js";
 import type { SeasonResolution } from "../ingestion/players/max-time-experiment/types.js";
@@ -159,6 +159,7 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
     const result = await runHistoricalSeasonExperiment({
       execute: parsed.execute,
       authorizeHistorical: parsed.authorizeHistorical,
+      completePages: parsed.completePages,
       successfulRequestBudget: parsed.budget,
       scope,
       database,
@@ -185,6 +186,8 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
         {
           dryRun: result.plan.dryRun,
           executed: result.plan.executed,
+          executionAuthorized: result.plan.executionAuthorized,
+          executionSucceeded: result.plan.executionSucceeded,
           providerRequests: result.providerRequests,
           httpRequests: result.httpRequests,
           season: result.plan.season,
@@ -192,11 +195,47 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
           manifestProviderSeasonId: result.plan.manifestProviderSeasonId,
           cutoffs: result.plan.cutoffs,
           plannedPageOneRequests: result.plan.plannedPageOneRequests,
-          maximumSuccessfulRequests: result.plan.maximumSuccessfulRequests,
-          maximumHttpAttemptsIncludingRetries: result.plan.maximumHttpAttemptsIncludingRetries,
+          maximumSuccessfulRequests: parsed.completePages
+            ? result.plan.completion.newSuccessfulRequestsRequired
+            : result.plan.maximumSuccessfulRequests,
+          maximumHttpAttemptsIncludingRetries: parsed.completePages
+            ? result.plan.completion.maxHttpAttemptsIncludingRetries
+            : result.plan.maximumHttpAttemptsIncludingRetries,
           paginationUncertainty: result.plan.paginationUncertainty,
           completionCeiling: result.plan.completionCeiling,
           cachedResponses: result.plan.cachedResponses.length,
+          missingPages: parsed.completePages ? result.plan.completion.missingPages.length : result.plan.plannedPageOneRequests.length,
+          missingPageRequests: result.plan.completion.missingPages,
+          newSuccessfulRequestsRequired: parsed.completePages
+            ? result.plan.completion.newSuccessfulRequestsRequired
+            : result.plan.plannedPageOneRequests.length,
+          maxHttpAttemptsIncludingRetries: parsed.completePages
+            ? result.plan.completion.maxHttpAttemptsIncludingRetries
+            : result.plan.maximumHttpAttemptsIncludingRetries,
+          experimentPagination: result.plan.completion.experimentPagination,
+          requestAccounting: result.plan.requestAccounting,
+          validationLayers: result.plan.validationLayers,
+          phases: result.plan.phases,
+          execution: result.plan.execution,
+          pageComparison: result.plan.pageComparison
+            ? {
+                snapshots: result.plan.pageComparison.snapshots,
+                matchingProviderPlayerIds: result.plan.pageComparison.matchingProviderPlayerIds.length,
+                playersOnlyInA: result.plan.pageComparison.playersOnlyInA.length,
+                playersOnlyInB: result.plan.pageComparison.playersOnlyInB.length,
+                clubAssignmentChanges: result.plan.pageComparison.clubAssignmentChanges,
+                featureReadiness: result.plan.pageComparison.featureReadiness,
+                statisticalSummary: result.plan.pageComparison.statisticalSummary,
+                laterMatchExclusion: result.plan.pageComparison.laterMatchExclusion,
+                publishedBeforeCutoff: result.plan.pageComparison.publishedBeforeCutoff,
+                historicalReconstructionConfidence: result.plan.pageComparison.historicalReconstructionConfidence,
+                completeSeasonCoverage: result.plan.pageComparison.completeSeasonCoverage,
+                contemporaneousObservation: result.plan.pageComparison.contemporaneousObservation,
+                eligibleForTraining: result.plan.pageComparison.eligibleForTraining,
+                publicationTimestampPresent: result.plan.pageComparison.publicationTimestampPresent,
+                pageOneIsSeasonPopulation: result.plan.pageComparison.pageOneIsSeasonPopulation,
+              }
+            : null,
           evidence: result.plan.evidence,
           recommendation: result.plan.recommendation,
           output: result.plan.output,
@@ -212,9 +251,16 @@ async function runHistoricalCommand(parsed: MaxTimeArguments): Promise<number> {
       ),
     );
     if (!parsed.execute) {
-      console.log("Dry run only. No FootyStats request was sent. The 2026/2027 experiment files were not modified.");
+      console.log(
+        parsed.completePages
+          ? `Dry run only. No FootyStats request was sent. Missing pages: ${result.plan.completion.missingPages.length}. New requests required: ${result.plan.completion.newSuccessfulRequestsRequired}. Experiment pagination: ${result.plan.completion.experimentPagination}. Cached page-1 responses were reused. The 2026/2027 experiment files were not modified.`
+          : "Dry run only. No FootyStats request was sent. The 2026/2027 experiment files were not modified.",
+      );
     }
-    return 0;
+    return historicalExecutionExitCode({
+      execute: parsed.execute,
+      executionBlocked: result.plan.executionBlocked,
+    });
   } catch (error) {
     if (error instanceof ExperimentBudgetError) {
       console.error(error.message);

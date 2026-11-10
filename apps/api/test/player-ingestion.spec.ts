@@ -84,8 +84,8 @@ describe("player ingestion foundations", () => {
     expect(config.includeIndividualPlayers).toBe(false);
     expect(config.includeMatchDetails).toBe(false);
     expect(config.historicalSnapshots).toBe(false);
-    expect(config.maxPages).toBe(3);
-    expect(config.maxRequests).toBe(3);
+    expect(config.maxPages).toBe(4);
+    expect(config.maxRequests).toBe(4);
     expect(config.maxCompetitions).toBe(1);
     expect(config.maxSeasons).toBe(1);
     expect(config.competitions).toHaveLength(5);

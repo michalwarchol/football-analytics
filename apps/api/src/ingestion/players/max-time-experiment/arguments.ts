@@ -59,9 +59,6 @@ export function parseMaxTimeArguments(argv: string[]): MaxTimeArguments {
     }
     return { execute, completePages, budget, seasonName, cutoffA: null, cutoffB: null, authorizeHistorical: false };
   }
-  if (completePages) {
-    throw new Error("Later 2022/2023 pages are not authorized until page 1 returns a pager. No provider request was sent.");
-  }
   if ((cutoffA === null) !== (cutoffB === null)) {
     throw new Error("Historical cutoffs must be supplied together. No provider request was sent.");
   }
@@ -72,8 +69,8 @@ export function parseMaxTimeArguments(argv: string[]): MaxTimeArguments {
       throw new Error("The first historical cutoff must be strictly before the second. No provider request was sent.");
     }
   }
-  if (budget !== undefined && !(execute && authorizeHistorical)) {
-    throw new Error("--budget is only accepted with --execute --authorize-historical. No provider request was sent.");
+  if (budget !== undefined && !completePages && !(execute && authorizeHistorical)) {
+    throw new Error("--budget is only accepted with --complete-pages or with --execute --authorize-historical. No provider request was sent.");
   }
   if (authorizeHistorical && !execute) {
     throw new Error("--authorize-historical is only accepted with --execute. No provider request was sent.");
@@ -84,9 +81,12 @@ export function parseMaxTimeArguments(argv: string[]): MaxTimeArguments {
   if (execute && budget === undefined) {
     throw new Error("Historical execution requires --budget. No provider request was sent.");
   }
+  if (execute && completePages && budget === undefined) {
+    throw new Error("--complete-pages requires --budget. No provider request was sent.");
+  }
   return {
     execute,
-    completePages: false,
+    completePages,
     budget,
     seasonName,
     cutoffA: cutoffA ?? PREMIER_LEAGUE_2022_SCOPE.cutoffA,

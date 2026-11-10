@@ -57,7 +57,7 @@ The player total is unknown until a page is fetched, so the plan reports a minim
 | Five current leagues at one page each | minimum 5 | 0 | 0 | 0 |
 | Five leagues, 2016/2017–2025/2026, one page each | minimum 50 | 0 | 0 | 0 until semantics are verified |
 
-The completed Premier League 2026/2027 import used three pages for 533 players. `maxPages` and `maxRequests` are 3 so one scoped import can repeat that size. Another league can need a different page count. The plan therefore reports a minimum of one request per selected season and a maximum of `maxPages` per selected season until the provider returns `pager.max_page`. Raise both limits explicitly before authorizing a larger batch. The committed values do not assume that three pages finish every league.
+The completed Premier League 2026/2027 import used three pages for 533 players. The committed `maxPages` and `maxRequests` are 4, so one scoped import can also cover a fourth page when a pager reports one. Another league can still need a different page count. The plan therefore reports a minimum of one request per selected season and a maximum of `maxPages` per selected season until the provider returns `pager.max_page`. Raise both limits explicitly before authorizing a larger batch. The committed values do not assume that four pages finish every league.
 
 ## Identity
 

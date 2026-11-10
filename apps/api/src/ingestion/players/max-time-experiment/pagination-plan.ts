@@ -65,7 +65,9 @@ export function planHistoricalPages(input: {
   let laterPagesDiscovered = false;
   if (!input.seasonId) {
     blocked.push(`${scope.competitionName} ${scope.seasonName} has no provider season id. No additional competition was added.`);
-  } else if (blocked.length === 0) {
+  } else {
+    // Rejected files stay out of inventory.pages, so their slots remain missing.
+    // The problem list still blocks execution and prevents a silent refetch.
     for (const label of LABELS) {
       const labelPages = seasonPages.filter((page) => page.label === label);
       const page1 = labelPages.find((page) => page.page === 1);
