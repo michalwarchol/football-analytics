@@ -1,3 +1,4 @@
+/** Offline questions. The authorized page-1 comparison lives in `max-time-experiment/`. */
 export interface MaxTimeValidationCase {
   id: string;
   question: string;
