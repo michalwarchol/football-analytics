@@ -36,8 +36,10 @@ export const HISTORICAL_PAGE_ONE_CEILING = {
 };
 
 /**
- * A later completion, after page 1 has revealed max_page, stays under this ceiling.
- * This phase does not authorize those later pages.
+ * Later pages stay under this ceiling after a cached page 1 has revealed max_page.
+ * The ceiling is not a standing authorization. A run fetches those pages only with
+ * --complete-pages, --execute, --authorize-historical, and a budget equal to the
+ * missing pages. Cached pages are not requested again.
  */
 export const HISTORICAL_COMPLETION_CEILING = {
   maxPagesPerCutoff: 4,

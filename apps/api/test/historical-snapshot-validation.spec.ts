@@ -303,7 +303,12 @@ describe("historical snapshot validation", () => {
     expect(inventory.problems).toEqual([]);
     expect(inventory.pages.map((page) => `${page.label}:${page.seasonId}:${page.page}:${page.requestParameters.max_time}:${page.requestParameters.include}`)).toEqual([
       `A:7704:1:${MAX_TIME_A}:stats`,
+      `A:7704:2:${MAX_TIME_A}:stats`,
+      `A:7704:3:${MAX_TIME_A}:stats`,
       `B:7704:1:${MAX_TIME_B}:stats`,
+      `B:7704:2:${MAX_TIME_B}:stats`,
+      `B:7704:3:${MAX_TIME_B}:stats`,
+      `B:7704:4:${MAX_TIME_B}:stats`,
     ]);
     expect(inventory.pages.every((page) => page.requestedCutoff === (page.label === "A" ? CUTOFF_2022_A : CUTOFF_2022_B))).toBe(true);
     expect(inventory.pages.every((page) => page.checksum === sha256(page.payload) && page.fileName.endsWith(`-${page.checksum}.json`))).toBe(true);

@@ -43,6 +43,26 @@ describe("historical season plan", () => {
     expect(() => parseMaxTimeArguments(["--season", "2022/2023", "--execute"])).toThrow(/authorize-historical/);
     expect(() => parseMaxTimeArguments(["--cutoff-a", "2022-10-01T00:00:00.000Z"])).toThrow(/2026\/2027/);
     expect(() => parseMaxTimeArguments(["--season", "2016/2017"])).toThrow(/configured/);
+    expect(
+      parseMaxTimeArguments([
+        "--season",
+        "2022/2023",
+        "--cutoff-a",
+        "2022-10-01T00:00:00.000Z",
+        "--cutoff-b",
+        "2023-03-01T00:00:00.000Z",
+        "--complete-pages",
+        "--budget",
+        "5",
+      ]),
+    ).toMatchObject({ execute: false, completePages: true, budget: 5, authorizeHistorical: false });
+    expect(() =>
+      parseMaxTimeArguments(["--season", "2022/2023", "--complete-pages", "--execute", "--budget", "5"]),
+    ).toThrow(/authorize-historical/);
+    expect(() => parseMaxTimeArguments(["--season", "2022/2023", "--budget", "5"])).toThrow(/--budget/);
+    expect(() =>
+      parseMaxTimeArguments(["--season", "2022/2023", "--authorize-historical", "--complete-pages", "--budget", "5"]),
+    ).toThrow(/--execute/);
   });
 
   it("accepts the two cutoffs only when both sit inside the stored fixture window", () => {

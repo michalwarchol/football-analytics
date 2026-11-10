@@ -13,7 +13,7 @@ import {
   PREMIER_LEAGUE_2022_SCOPE,
   type ExperimentScope,
 } from "./scope.js";
-import type { SeasonFixture, SeasonResolution, SnapshotCoverage, ValidationCheck, ValidationStatus } from "./types.js";
+import type { ExperimentSnapshot, SeasonFixture, SeasonResolution, SnapshotCoverage, ValidationCheck, ValidationStatus } from "./types.js";
 import type { StatisticalSummary } from "./statistics.js";
 
 export const HISTORICAL_DRY_RUN_COMMAND =
@@ -21,6 +21,9 @@ export const HISTORICAL_DRY_RUN_COMMAND =
 
 export const HISTORICAL_EXECUTE_COMMAND =
   "pnpm data:players:max-time -- --season 2022/2023 --cutoff-a 2022-10-01T00:00:00.000Z --cutoff-b 2023-03-01T00:00:00.000Z --execute --authorize-historical --budget 2";
+
+export const HISTORICAL_COMPLETE_PAGES_COMMAND =
+  "pnpm data:players:max-time -- --season 2022/2023 --cutoff-a 2022-10-01T00:00:00.000Z --cutoff-b 2023-03-01T00:00:00.000Z --execute --authorize-historical --complete-pages --budget";
 
 export interface CutoffWindow {
   label: "A" | "B";
@@ -66,6 +69,45 @@ export interface HistoricalExecutionAccount {
   invalidResponsesCountedAsCached: 0;
 }
 
+export type ExperimentPaginationStatus = "COMPLETE" | "INCOMPLETE" | "UNAVAILABLE";
+
+/** Pages still missing after a validated page-1 pager. Cached pages are not included. */
+export interface HistoricalCompletionPlan {
+  requested: boolean;
+  experimentPagination: ExperimentPaginationStatus;
+  missingPages: PlannedPageRequest[];
+  newSuccessfulRequestsRequired: number;
+  maxHttpAttemptsIncludingRetries: number;
+  cachedPageOneResponses: number;
+  blockedReason: string | null;
+}
+
+export interface HistoricalPlanPhaseSnapshot {
+  missingPages: PlannedPageRequest[];
+  cachedResponses: number;
+  newSuccessfulRequestsRequired: number;
+  maxHttpAttemptsIncludingRetries: number;
+  experimentPagination: ExperimentPaginationStatus;
+}
+
+export interface HistoricalPlanPhases {
+  preExecutionPlan: HistoricalPlanPhaseSnapshot;
+  executionSummary: {
+    requestsExecuted: number;
+    httpRequests: number;
+    responsesSavedThisRun: number;
+    responsesValidated: number;
+    responsesReusedFromCache: number;
+    responsesRejectedByValidation: number;
+  };
+  postExecutionState: {
+    missingPages: PlannedPageRequest[];
+    cachedResponses: number;
+    newSuccessfulRequestsRequired: number;
+    experimentPagination: ExperimentPaginationStatus;
+  };
+}
+
 export interface HistoricalSnapshotSummary {
   label: "A" | "B";
   playerCount: number;
@@ -74,6 +116,7 @@ export interface HistoricalSnapshotSummary {
   totalResults: number | null;
   returnedCount: number | null;
   pagesLoaded: number[];
+  duplicatePlayerIds: string[];
   requestedCutoff: string | null;
   maxTimeParameter: string | null;
   publishedAt: null;
@@ -81,9 +124,62 @@ export interface HistoricalSnapshotSummary {
   semantics: "UNVERIFIED";
 }
 
+/** The authorized cap is not the number of pages still missing after the run. */
+export interface HistoricalRequestAccounting {
+  preExecutionRequestsRequired: number;
+  configuredSuccessfulRequestBudget: number | null;
+  configuredHttpAttemptBudget: number | null;
+  requestsExecuted: number;
+  httpAttemptsConsumed: number;
+  remainingRequestsRequired: number;
+  postExecutionPagination: ExperimentPaginationStatus;
+}
+
+export interface ClubAssignmentChange {
+  providerPlayerId: string;
+  previousClubId: string | null;
+  laterClubId: string | null;
+  previousLoanClubId: string | null;
+  laterLoanClubId: string | null;
+  earlierLastMatchAt: string | null;
+  laterLastMatchAt: string | null;
+  verifiedTransfer: false;
+  evidence: "CLUB_ID_CHANGED_BETWEEN_RECONSTRUCTED_SNAPSHOTS";
+  note: string;
+}
+
+export interface HistoricalFeatureFieldReadiness {
+  field: "appearances" | "minutesPlayed" | "goals" | "assists" | "yellowCards" | "redCards" | "cleanSheets" | "goalsConceded" | "lastMatchAt";
+  observations: number;
+  missingObservations: number;
+  coverage: "COMPLETE" | "MISSING_OBSERVATIONS";
+  chronologicalInconsistencies: number;
+  additionalValidationRequired: true;
+  productionTrainingEligible: false;
+  note: string;
+}
+
+export interface HistoricalFeatureReadiness {
+  productionFeaturesCreated: false;
+  experimentalSnapshotsEligibleForProductionTraining: false;
+  fields: HistoricalFeatureFieldReadiness[];
+  historicalClubMembershipRisk: string;
+}
+
+export interface HistoricalValidationLayers {
+  fileValidation: "PASS" | "FAIL";
+  chronologicalPlausibility: ValidationStatus;
+  independentHistoricalStatistics: "UNVERIFIED";
+  verifiedHistoricalPublication: "UNVERIFIED";
+}
+
 export interface HistoricalPageComparison {
   snapshots: HistoricalSnapshotSummary[];
   matchingProviderPlayerIds: string[];
+  playersOnlyInA: string[];
+  playersOnlyInB: string[];
+  clubAssignmentChanges: ClubAssignmentChange[];
+  featureReadiness: HistoricalFeatureReadiness;
   statisticalSummary: StatisticalSummary;
   statisticalChanges: string[];
   checks: ValidationCheck[];
@@ -107,8 +203,11 @@ export interface HistoricalSeasonPlan {
   providerRequests: number;
   httpRequests: number;
   executionAuthorized: boolean;
+  executionSucceeded: boolean;
   executionBlocked: boolean;
   blockedReason: string | null;
+  requestAccounting: HistoricalRequestAccounting;
+  validationLayers: HistoricalValidationLayers;
   competition: {
     name: "Premier League";
     country: "England";
@@ -120,6 +219,8 @@ export interface HistoricalSeasonPlan {
   cutoffs: CutoffValidation;
   pagination: PaginationPlan;
   paginationUncertainty: string;
+  completion: HistoricalCompletionPlan;
+  phases: HistoricalPlanPhases;
   plannedPageOneRequests: PlannedPageRequest[];
   maximumSuccessfulRequests: number;
   maximumHttpAttemptsIncludingRetries: number;
@@ -155,6 +256,8 @@ export interface HistoricalSeasonPlan {
   commands: {
     dryRun: typeof HISTORICAL_DRY_RUN_COMMAND;
     authorizedPageOne: typeof HISTORICAL_EXECUTE_COMMAND;
+    completePagesDryRun: string;
+    authorizedCompletion: string;
   };
   futureLeakage: {
     endOfSeasonTotalUsableAsPrematchFeature: false;
@@ -352,8 +455,80 @@ export function compareAcquisitionStrategies(input: {
   ];
 }
 
+export function assessHistoricalCompletion(input: {
+  scope: ExperimentScope;
+  seasonId: string | null;
+  pagination: PaginationPlan;
+  requested: boolean;
+}): HistoricalCompletionPlan {
+  const pageOneProblems: string[] = [];
+  const pageOnes: PaginationPlan["availableResponses"] = [];
+  if (!input.seasonId) {
+    pageOneProblems.push("Premier League 2022/2023 has no provider season id.");
+  } else {
+    for (const label of ["A", "B"] as const) {
+      const cutoff = label === "A" ? input.scope.cutoffA : input.scope.cutoffB;
+      const maxTime = maxTimeQueryValue(cutoff);
+      const page = input.pagination.availableResponses.find(
+        (item) => item.label === label && item.page === 1 && item.seasonId === input.seasonId,
+      );
+      if (!page) {
+        pageOneProblems.push(`${label} page 1 is not a validated cached response.`);
+        continue;
+      }
+      if (page.requestedCutoff !== cutoff || page.maxTimeParameter !== maxTime) {
+        pageOneProblems.push(`${label} page 1 does not match the planned cutoff or max_time.`);
+        continue;
+      }
+      if (!/^[a-f0-9]{64}$/.test(page.checksum)) {
+        pageOneProblems.push(`${label} page 1 checksum is not a SHA-256 digest.`);
+        continue;
+      }
+      if (page.maxPage === null || page.maxPage < 1) {
+        pageOneProblems.push(`${label} page 1 has no usable pager.`);
+        continue;
+      }
+      pageOnes.push(page);
+    }
+  }
+  const discovered = pageOneProblems.length === 0 ? input.pagination.missingPages.filter((page) => page.page > 1) : [];
+  const overCeiling =
+    discovered.length > HISTORICAL_COMPLETION_CEILING.successfulRequests ||
+    discovered.some((page) => page.page > HISTORICAL_COMPLETION_CEILING.maxPagesPerCutoff);
+  let experimentPagination: ExperimentPaginationStatus = "INCOMPLETE";
+  let blockedReason: string | null = null;
+  if (pageOneProblems.length > 0) {
+    experimentPagination = "UNAVAILABLE";
+    blockedReason = `Later 2022/2023 pages are not authorized until page 1 returns a pager. No provider request was sent. ${pageOneProblems.join(" ")}`;
+  } else if (overCeiling) {
+    blockedReason = "The discovered pages exceed the historical completion ceiling. No provider request was sent.";
+  } else if (input.pagination.blockedReason) {
+    experimentPagination = discovered.length === 0 ? "UNAVAILABLE" : "INCOMPLETE";
+  } else if (discovered.length === 0) {
+    experimentPagination = "COMPLETE";
+  }
+  const missingPages = experimentPagination === "UNAVAILABLE" ? [] : discovered;
+  return {
+    requested: input.requested,
+    experimentPagination,
+    missingPages,
+    newSuccessfulRequestsRequired: missingPages.length,
+    maxHttpAttemptsIncludingRetries: missingPages.length * HISTORICAL_COMPLETION_CEILING.maxAttemptsPerRequest,
+    cachedPageOneResponses: pageOnes.length,
+    blockedReason,
+  };
+}
+
 export function buildHistoricalSeasonPlan(input: {
   scope?: ExperimentScope;
+  completePages?: boolean;
+  successfulRequestBudget?: number;
+  /**
+   * Pre-execution authorization compares the configured budget with the pages
+   * missing now. A post-execution refresh sets this to false so a finished run
+   * is not failed because the original budget differs from the remaining pages.
+   */
+  applyBudgetAuthorization?: boolean;
   database: SeasonResolution;
   manifestProviderSeasonId: string | null;
   fixtures: SeasonFixture[];
@@ -374,6 +549,12 @@ export function buildHistoricalSeasonPlan(input: {
   const cutoffs = validateHistoricalCutoffs({ scope, fixtures: input.fixtures });
   const seasonId = resolved.season.status === "FOUND" ? resolved.season.season.providerSeasonId : null;
   const pagination = planHistoricalPages({ inventory: input.inventory, seasonId, scope });
+  const completion = assessHistoricalCompletion({
+    scope,
+    seasonId,
+    pagination,
+    requested: input.completePages === true,
+  });
   const plannedPageOneRequests = pagination.missingPages.filter((page) => page.page === 1);
   const separate = directoriesAreSeparate(input.experimentDirectory, input.protectedExperimentDirectory);
   const blocked: string[] = [];
@@ -392,20 +573,34 @@ export function buildHistoricalSeasonPlan(input: {
   if (plannedPageOneRequests.length > HISTORICAL_PAGE_ONE_CEILING.successfulRequests) {
     blocked.push("The page-1 plan exceeds the historical ceiling.");
   }
+  if (input.completePages === true && input.applyBudgetAuthorization !== false) {
+    if (completion.blockedReason) {
+      blocked.push(completion.blockedReason);
+    } else if (input.successfulRequestBudget !== undefined && input.successfulRequestBudget !== completion.newSuccessfulRequestsRequired) {
+      blocked.push(
+        `The historical completion plan needs ${completion.newSuccessfulRequestsRequired} successful requests and the configured budget is ${input.successfulRequestBudget}. No provider request was sent.`,
+      );
+    }
+  } else if (input.completePages === true && completion.blockedReason) {
+    blocked.push(completion.blockedReason);
+  }
   const windowA = cutoffs.windows.find((window) => window.label === "A");
   const windowB = cutoffs.windows.find((window) => window.label === "B");
   const maximumSuccessfulRequests = Math.min(plannedPageOneRequests.length, HISTORICAL_PAGE_ONE_CEILING.successfulRequests);
   const storedPageOne = (["A", "B"] as const).filter((label) => pagination.availableResponses.some((page) => page.label === label && page.page === 1 && page.maxPage !== null));
-  const paginationUncertainty = storedPageOne.length === 2
-    ? `Page 1 is stored for both cutoffs. Later pages reported by the pager and not authorized: ${pagination.missingPages.map((page) => `${page.label} page ${page.page}`).join(", ") || "none"}. The page-1 command does not fetch them. The 2026/2027 page count is not copied into this budget.`
-    : "max_page is unknown until page 1 of each cutoff is stored. Later pages are not part of the authorized command. The 2026/2027 experiment observed 3 pages, and that count is not copied into this budget.";
+  const discoveredLater = pagination.missingPages.filter((page) => page.page > 1).map((page) => `${page.label} page ${page.page}`).join(", ") || "none";
+  const paginationUncertainty = input.completePages === true
+    ? completionUncertainty(completion)
+    : storedPageOne.length === 2
+      ? `Page 1 is stored for both cutoffs. Later pages reported by the pager and not authorized: ${discoveredLater}. The page-1 command does not fetch them. The 2026/2027 page count is not copied into this budget.`
+      : "max_page is unknown until page 1 of each cutoff is stored. Later pages are not part of the authorized command. The 2026/2027 experiment observed 3 pages, and that count is not copied into this budget.";
   const pageComparison = buildHistoricalPageComparison({
     inventory: input.inventory,
     seasonId,
     fixtures: input.fixtures,
   });
   const execution: HistoricalExecutionAccount = {
-    plannedBeforeExecution: plannedPageOneRequests,
+    plannedBeforeExecution: input.completePages === true ? completion.missingPages : plannedPageOneRequests,
     requestsExecuted: 0,
     httpRequests: 0,
     responsesSavedThisRun: 0,
@@ -416,6 +611,13 @@ export function buildHistoricalSeasonPlan(input: {
     requestsRequiredForDiscoveredPages: pagination.missingPages.length,
     invalidResponsesCountedAsCached: 0,
   };
+  const phases = dryRunPhases(completion, pagination.availableResponses.length, execution.responsesRejectedByValidation);
+  const operationRequirement = input.completePages === true ? completion.newSuccessfulRequestsRequired : plannedPageOneRequests.length;
+  const operationPagination: ExperimentPaginationStatus = input.completePages === true
+    ? completion.experimentPagination
+    : plannedPageOneRequests.length === 0
+      ? "COMPLETE"
+      : "INCOMPLETE";
   return {
     experiment: "footystats-max-time-historical",
     phase: "5.3B.1c",
@@ -424,7 +626,21 @@ export function buildHistoricalSeasonPlan(input: {
     providerRequests: 0,
     httpRequests: 0,
     executionAuthorized: false,
+    executionSucceeded: false,
     executionBlocked: blocked.length > 0,
+    requestAccounting: {
+      preExecutionRequestsRequired: operationRequirement,
+      configuredSuccessfulRequestBudget: input.successfulRequestBudget ?? null,
+      configuredHttpAttemptBudget: input.successfulRequestBudget === undefined ? null : input.successfulRequestBudget * 2,
+      requestsExecuted: 0,
+      httpAttemptsConsumed: 0,
+      remainingRequestsRequired: operationRequirement,
+      postExecutionPagination: operationPagination,
+    },
+    validationLayers: historicalValidationLayers({
+      inventoryProblems: input.inventory.problems.length,
+      comparison: pageComparison,
+    }),
     blockedReason: blocked.length > 0 ? blocked.join(" ") : null,
     competition: {
       name: scope.competitionName,
@@ -437,6 +653,8 @@ export function buildHistoricalSeasonPlan(input: {
     cutoffs,
     pagination,
     paginationUncertainty,
+    completion,
+    phases,
     plannedPageOneRequests,
     maximumSuccessfulRequests,
     maximumHttpAttemptsIncludingRetries: maximumSuccessfulRequests * HISTORICAL_PAGE_ONE_CEILING.maxAttemptsPerRequest,
@@ -483,6 +701,8 @@ export function buildHistoricalSeasonPlan(input: {
     commands: {
       dryRun: HISTORICAL_DRY_RUN_COMMAND,
       authorizedPageOne: HISTORICAL_EXECUTE_COMMAND,
+      completePagesDryRun: `${HISTORICAL_DRY_RUN_COMMAND} --complete-pages --budget ${completion.newSuccessfulRequestsRequired}`,
+      authorizedCompletion: `${HISTORICAL_COMPLETE_PAGES_COMMAND} ${completion.newSuccessfulRequestsRequired}`,
     },
     futureLeakage: {
       endOfSeasonTotalUsableAsPrematchFeature: false,
@@ -511,11 +731,19 @@ export function renderHistoricalSeasonPlan(plan: HistoricalSeasonPlan): string {
     "",
     `Cached responses for this season: ${plan.cachedResponses.length}. Responses reused from the 2026/2027 directory: ${plan.protectedExperimentResponsesReused}.`,
     `Execution account: planned before this process ${plan.execution.plannedBeforeExecution.length}, executed ${plan.execution.requestsExecuted}, saved ${plan.execution.responsesSavedThisRun}, validated ${plan.execution.responsesValidated}, reused from cache ${plan.execution.responsesReusedFromCache}, rejected ${plan.execution.responsesRejectedByValidation}, page 1 still required ${plan.execution.requestsRequiredForPageOneCompletion}, discovered pages still required ${plan.execution.requestsRequiredForDiscoveredPages}. Invalid responses counted as cache: ${plan.execution.invalidResponsesCountedAsCached}.`,
+    `Request accounting: pre-execution required ${plan.requestAccounting.preExecutionRequestsRequired}, configured successful budget ${plan.requestAccounting.configuredSuccessfulRequestBudget ?? "not set"}, configured HTTP budget ${plan.requestAccounting.configuredHttpAttemptBudget ?? "not set"}, executed ${plan.requestAccounting.requestsExecuted}, HTTP attempts consumed ${plan.requestAccounting.httpAttemptsConsumed}, remaining ${plan.requestAccounting.remainingRequestsRequired}, post-execution pagination ${plan.requestAccounting.postExecutionPagination}.`,
+    `Validation layers: file ${plan.validationLayers.fileValidation}. Chronological plausibility ${plan.validationLayers.chronologicalPlausibility}. Independent historical statistics ${plan.validationLayers.independentHistoricalStatistics}. Verified historical publication ${plan.validationLayers.verifiedHistoricalPublication}.`,
     `Planned page-1 calls: ${plan.plannedPageOneRequests.map((page) => `${page.label} page ${page.page}`).join(", ") || "none"}.`,
+    `Experiment pagination: ${plan.completion.experimentPagination}. Completion requested: ${String(plan.completion.requested)}. Missing pages: ${plan.completion.missingPages.length}. New requests required: ${plan.completion.newSuccessfulRequestsRequired}. Maximum HTTP attempts, including retries: ${plan.completion.maxHttpAttemptsIncludingRetries}. Cached page 1 responses: ${plan.completion.cachedPageOneResponses}.`,
+    ...plan.completion.missingPages.map(
+      (page) =>
+        `- ${page.label} page ${page.page}: season_id=${page.seasonId}, page=${page.page}, include=stats, max_time=${page.maxTimeParameter}, cutoff=${page.requestedCutoff}.`,
+    ),
+    `Report phases: pre-execution missing ${plan.phases.preExecutionPlan.missingPages.length}, cached ${plan.phases.preExecutionPlan.cachedResponses}, executed ${plan.phases.executionSummary.requestsExecuted}, saved this run ${plan.phases.executionSummary.responsesSavedThisRun}, reused from cache ${plan.phases.executionSummary.responsesReusedFromCache}, validated this run ${plan.phases.executionSummary.responsesValidated}, post-execution missing ${plan.phases.postExecutionState.missingPages.length}, post-execution ${plan.phases.postExecutionState.experimentPagination}.`,
     ...comparisonLines(plan.pageComparison),
     `Maximum successful requests: ${plan.maximumSuccessfulRequests}. Maximum HTTP attempts, including retries: ${plan.maximumHttpAttemptsIncludingRetries}.`,
     `Pagination: ${plan.paginationUncertainty}`,
-    `Completion ceiling, not authorized: ${plan.completionCeiling.successfulRequests} successful requests and ${plan.completionCeiling.httpAttemptsIncludingRetries} HTTP attempts.`,
+    `Completion ceiling, not a standing authorization: ${plan.completionCeiling.successfulRequests} successful requests and ${plan.completionCeiling.httpAttemptsIncludingRetries} HTTP attempts.`,
     "",
     `Independent player-match evidence: ${plan.evidence.limitation ?? "Player-match rows are stored."}`,
     `Raw match payloads: ${plan.evidence.rawMatchPayloads}. Payloads with a player field: ${plan.evidence.rawMatchPayloadsWithPlayerFields}. Dated memberships: ${plan.evidence.datedMemberships}.`,
@@ -532,6 +760,8 @@ export function renderHistoricalSeasonPlan(plan: HistoricalSeasonPlan): string {
     "",
     `- Dry run: \`${plan.commands.dryRun}\``,
     `- Future authorized page 1: \`${plan.commands.authorizedPageOne}\``,
+    `- Completion dry run: \`${plan.commands.completePagesDryRun}\``,
+    `- Authorized completion: \`${plan.commands.authorizedCompletion}\``,
     "",
     closingLine(plan),
     "",
@@ -543,11 +773,59 @@ function closingLine(plan: HistoricalSeasonPlan): string {
   if (plan.executionBlocked) {
     return `Blocked: ${plan.blockedReason}`;
   }
+  if (plan.completion.requested && plan.completion.experimentPagination === "COMPLETE") {
+    return "Experiment pagination: COMPLETE. Missing pages: 0. New requests required: 0. Stored pages were not requested again. The stored rows remain reconstructed and are not training data.";
+  }
+  if (plan.completion.requested) {
+    return `Dry run. Missing pages: ${plan.completion.missingPages.length}. New requests required: ${plan.completion.newSuccessfulRequestsRequired}. Experiment pagination: ${plan.completion.experimentPagination}. Execution still requires --execute --authorize-historical --complete-pages --budget ${plan.completion.newSuccessfulRequestsRequired}.`;
+  }
   const pageOneStored = (["A", "B"] as const).every((label) => plan.cachedResponses.some((page) => page.label === label && page.page === 1));
   if (pageOneStored && plan.plannedPageOneRequests.length === 0) {
-    return "Page 1 is already stored and was not requested again. Later pages reported by the pager stay unauthorized. The stored rows remain reconstructed and are not training data.";
+    return "Page 1 is already stored and was not requested again. Later pages reported by the pager stay unauthorized until --complete-pages. The stored rows remain reconstructed and are not training data.";
   }
   return "The dry run is ready. Execution still requires the authorized command.";
+}
+
+function completionUncertainty(completion: HistoricalCompletionPlan): string {
+  if (completion.experimentPagination === "COMPLETE") {
+    return "Experiment pagination: COMPLETE. Missing pages: 0. New requests required: 0. Cached pages were not requested again.";
+  }
+  if (completion.experimentPagination === "UNAVAILABLE") {
+    return completion.blockedReason ?? "Later 2022/2023 pages are not authorized until page 1 returns a pager. No provider request was sent.";
+  }
+  const pages = completion.missingPages.map((page) => `${page.label} page ${page.page}`).join(", ") || "none";
+  return `Experiment pagination: INCOMPLETE. Missing pages: ${pages}. New requests required: ${completion.newSuccessfulRequestsRequired}. Maximum HTTP attempts, including retries: ${completion.maxHttpAttemptsIncludingRetries}. A cached page 1 is the pager. Execution still requires --execute --authorize-historical.`;
+}
+
+function dryRunPhases(
+  completion: HistoricalCompletionPlan,
+  cachedResponses: number,
+  responsesRejectedByValidation: number,
+): HistoricalPlanPhases {
+  const snapshot: HistoricalPlanPhaseSnapshot = {
+    missingPages: completion.missingPages,
+    cachedResponses,
+    newSuccessfulRequestsRequired: completion.newSuccessfulRequestsRequired,
+    maxHttpAttemptsIncludingRetries: completion.maxHttpAttemptsIncludingRetries,
+    experimentPagination: completion.experimentPagination,
+  };
+  return {
+    preExecutionPlan: snapshot,
+    executionSummary: {
+      requestsExecuted: 0,
+      httpRequests: 0,
+      responsesSavedThisRun: 0,
+      responsesValidated: 0,
+      responsesReusedFromCache: cachedResponses,
+      responsesRejectedByValidation,
+    },
+    postExecutionState: {
+      missingPages: snapshot.missingPages,
+      cachedResponses,
+      newSuccessfulRequestsRequired: snapshot.newSuccessfulRequestsRequired,
+      experimentPagination: snapshot.experimentPagination,
+    },
+  };
 }
 
 export function directoriesAreSeparate(experimentDirectory: string, protectedDirectory: string): boolean {
@@ -580,13 +858,26 @@ function comparisonLines(comparison: HistoricalPageComparison | null): string[] 
   if (!comparison) {
     return ["No validated historical page was loaded, so player totals were not compared."];
   }
-  const counts = comparison.snapshots.map((snapshot) => `${snapshot.label} ${snapshot.playerCount} players, coverage ${snapshot.coverage}, max_page ${snapshot.maxPage ?? "missing"}, total ${snapshot.totalResults ?? "missing"}`).join(". ");
+  const counts = comparison.snapshots.map((snapshot) => `${snapshot.label} ${snapshot.playerCount} players, coverage ${snapshot.coverage}, max_page ${snapshot.maxPage ?? "missing"}, total ${snapshot.totalResults ?? "missing"}, pages ${snapshot.pagesLoaded.join(",")}, duplicate ids ${snapshot.duplicatePlayerIds.length}`).join(". ");
   const summary = comparison.statisticalSummary;
+  const population = comparison.completeSeasonCoverage
+    ? "Every page reported by the pager is loaded. Page 1 alone is not the season population."
+    : "Page 1 is not the season population.";
   return [
     `Stored page comparison: ${counts}.`,
-    `Matching provider player ids: ${comparison.matchingProviderPlayerIds.length}. Changed statistics: ${summary.playersWithChangedStatistics}. Unchanged: ${summary.playersWithUnchangedStatistics}. Excluded for missing values: ${summary.playersExcludedForMissingValues}. Field changes: ${summary.totalFieldChanges}.`,
+    `Matching provider player ids: ${comparison.matchingProviderPlayerIds.length}. Only in A: ${comparison.playersOnlyInA.length}. Only in B: ${comparison.playersOnlyInB.length}. Changed statistics: ${summary.playersWithChangedStatistics}. Unchanged: ${summary.playersWithUnchangedStatistics}. Excluded for missing values: ${summary.playersExcludedForMissingValues}. Field changes: ${summary.totalFieldChanges}.`,
+    `Club assignment changes: ${comparison.clubAssignmentChanges.length}. None is a verified transfer. Dated membership evidence was not supplied.`,
+    ...comparison.clubAssignmentChanges.map(
+      (change) =>
+        `- Club assignment ${change.providerPlayerId}: club ${change.previousClubId ?? "null"} -> ${change.laterClubId ?? "null"}, loan ${change.previousLoanClubId ?? "null"} -> ${change.laterLoanClubId ?? "null"}. Last match ${change.earlierLastMatchAt ?? "missing"} -> ${change.laterLastMatchAt ?? "missing"}. ${change.note}`,
+    ),
+    ...comparison.featureReadiness.fields.map(
+      (field) =>
+        `- Feature ${field.field}: coverage ${field.coverage}, observations ${field.observations}, missing ${field.missingObservations}, chronological inconsistencies ${field.chronologicalInconsistencies}. Additional validation required. Not eligible for production training.`,
+    ),
+    comparison.featureReadiness.historicalClubMembershipRisk,
     `Later-match exclusion: ${comparison.laterMatchExclusion}. Published before cutoff: ${comparison.publishedBeforeCutoff}. Historical reconstruction confidence: ${comparison.historicalReconstructionConfidence}.`,
-    "Page 1 is not the season population. No publication time is present. The comparison does not make these rows contemporaneous or eligible for training.",
+    `${population} No publication time is present. The comparison does not make these rows contemporaneous or eligible for training.`,
   ];
 }
 
@@ -635,6 +926,10 @@ function buildHistoricalPageComparison(input: {
   if (snapshots.length === 0) {
     return null;
   }
+  const playersOnlyInA = playersOnlyIn(snapshots, "A");
+  const playersOnlyInB = playersOnlyIn(snapshots, "B");
+  const clubChanges = clubAssignmentChanges(snapshots);
+  const incompleteClubObservations = incompleteClubAssignments(snapshots);
   const comparison = compareMaxTimeSnapshots({
     snapshots,
     fixtures: input.fixtures,
@@ -655,6 +950,7 @@ function buildHistoricalPageComparison(input: {
       totalResults: snapshot.pagination?.totalResults ?? null,
       returnedCount: snapshot.pagination?.returnedCount ?? null,
       pagesLoaded: snapshot.pagesLoaded,
+      duplicatePlayerIds: snapshot.duplicatePlayerIds,
       requestedCutoff: snapshot.requestedCutoff,
       maxTimeParameter: snapshot.maxTimeParameter,
       publishedAt: null,
@@ -664,6 +960,10 @@ function buildHistoricalPageComparison(input: {
         : [],
     ),
     matchingProviderPlayerIds: comparison.matchingPlayerIds,
+    playersOnlyInA,
+    playersOnlyInB,
+    clubAssignmentChanges: clubChanges,
+    featureReadiness: assessFeatureReadiness(snapshots, clubChanges.length, incompleteClubObservations),
     statisticalSummary: comparison.statisticalSummary,
     statisticalChanges: comparison.statisticalChanges,
     checks: comparison.checks,
@@ -703,7 +1003,9 @@ function pointInTimeChecks(evidence: MatchLevelEvidence, comparison: HistoricalP
       {
         id: "historical_team_membership",
         status: "UNVERIFIED",
-        detail: evidence.datedMemberships > 0 ? "Dated memberships exist and were not used to relabel this page-1 comparison." : "No dated membership covers the cutoff. A current club id is not historical evidence.",
+        detail: evidence.datedMemberships > 0
+          ? `Dated memberships exist and were not used to relabel this comparison. Club id changes between snapshots: ${comparison.clubAssignmentChanges.length}. A changed club id is not a verified transfer.`
+          : `No dated membership covers the cutoff. Club id changes between snapshots: ${comparison.clubAssignmentChanges.length}. A changed club id is not a verified transfer.`,
       },
       {
         id: "future_match_exclusion",
@@ -713,8 +1015,10 @@ function pointInTimeChecks(evidence: MatchLevelEvidence, comparison: HistoricalP
       { id: "missing_values", status: status("missing_fields"), detail: detail("missing_fields", "Null stays null.") },
       {
         id: "player_population_changes",
-        status: comparison.completeSeasonCoverage ? "PASS" : "PARTIAL",
-        detail: `Matching provider player ids on the loaded pages: ${comparison.matchingProviderPlayerIds.length}. Page 1 is not the season population.`,
+        status: "PARTIAL",
+        detail: comparison.completeSeasonCoverage
+          ? `Every page reported by the pager is loaded. Matching provider player ids: ${comparison.matchingProviderPlayerIds.length}. Only in A: ${comparison.playersOnlyInA.length}. Only in B: ${comparison.playersOnlyInB.length}. The overlap is not an independently verified season census.`
+          : `Matching provider player ids on the loaded pages: ${comparison.matchingProviderPlayerIds.length}. Incomplete pages are not the season population.`,
       },
       { id: "pagination", status: status("pagination_inconsistencies"), detail: detail("pagination_inconsistencies", "The pager was not checked.") },
       { id: "provider_corrections", status: "NOT_RUN", detail: "The stored response was not requested again, so a provider correction cannot be observed." },
@@ -750,4 +1054,225 @@ function pointInTimeChecks(evidence: MatchLevelEvidence, comparison: HistoricalP
       detail: "A reconstructed snapshot does not become a verified contemporaneous observation. Publication time is not fabricated.",
     },
   ];
+}
+
+const FEATURE_FIELDS = [
+  "appearances",
+  "minutesPlayed",
+  "goals",
+  "assists",
+  "yellowCards",
+  "redCards",
+  "cleanSheets",
+  "goalsConceded",
+  "lastMatchAt",
+] as const;
+
+function historicalValidationLayers(input: {
+  inventoryProblems: number;
+  comparison: HistoricalPageComparison | null;
+}): HistoricalValidationLayers {
+  return {
+    fileValidation: input.inventoryProblems === 0 ? "PASS" : "FAIL",
+    chronologicalPlausibility: chronologicalPlausibility(input.comparison),
+    independentHistoricalStatistics: "UNVERIFIED",
+    verifiedHistoricalPublication: "UNVERIFIED",
+  };
+}
+
+function chronologicalPlausibility(comparison: HistoricalPageComparison | null): ValidationStatus {
+  if (!comparison) {
+    return "UNVERIFIED";
+  }
+  const statuses = ["matches_after_requested_cutoff", "unexpected_cumulative_decreases", "invalid_timestamps"].map(
+    (id) => comparison.checks.find((check) => check.id === id)?.status,
+  );
+  const present = statuses.filter((status): status is ValidationStatus => status !== undefined);
+  if (present.length === 0) {
+    return "UNVERIFIED";
+  }
+  if (present.includes("FAIL")) {
+    return "FAIL";
+  }
+  if (present.includes("PARTIAL")) {
+    return "PARTIAL";
+  }
+  if (present.includes("UNVERIFIED")) {
+    return "UNVERIFIED";
+  }
+  return present.every((status) => status === "PASS") ? "PASS" : "UNVERIFIED";
+}
+
+function playersOnlyIn(snapshots: ExperimentSnapshot[], label: "A" | "B"): string[] {
+  const selected = snapshots.find((snapshot) => snapshot.label === label);
+  const other = snapshots.find((snapshot) => snapshot.label !== label && (snapshot.label === "A" || snapshot.label === "B"));
+  if (!selected || !other) {
+    return [];
+  }
+  const otherIds = new Set(other.players.map((player) => player.externalPlayerId));
+  return selected.players.map((player) => player.externalPlayerId).filter((id) => !otherIds.has(id)).sort((left, right) => left.localeCompare(right));
+}
+
+function clubAssignmentChanges(snapshots: ExperimentSnapshot[]): ClubAssignmentChange[] {
+  const earlier = snapshots.find((snapshot) => snapshot.label === "A");
+  const later = snapshots.find((snapshot) => snapshot.label === "B");
+  if (!earlier || !later) {
+    return [];
+  }
+  const laterById = new Map(later.players.map((player) => [player.externalPlayerId, player]));
+  const changes: ClubAssignmentChange[] = [];
+  for (const player of earlier.players) {
+    const match = laterById.get(player.externalPlayerId);
+    if (!match) {
+      continue;
+    }
+    const clubChanged = recordedIdentifierChange(player.clubTeamId, match.clubTeamId);
+    const loanChanged = recordedIdentifierChange(player.loanTeamId, match.loanTeamId);
+    if (!clubChanged && !loanChanged) {
+      continue;
+    }
+    changes.push({
+      providerPlayerId: player.externalPlayerId,
+      previousClubId: player.clubTeamId,
+      laterClubId: match.clubTeamId,
+      previousLoanClubId: player.loanTeamId,
+      laterLoanClubId: match.loanTeamId,
+      earlierLastMatchAt: player.lastMatchAt,
+      laterLastMatchAt: match.lastMatchAt,
+      verifiedTransfer: false,
+      evidence: "CLUB_ID_CHANGED_BETWEEN_RECONSTRUCTED_SNAPSHOTS",
+      note: "The club id differs between the reconstructed snapshots. No dated membership or external transfer record was supplied, so this is not a verified transfer.",
+    });
+  }
+  return changes.sort((left, right) => left.providerPlayerId.localeCompare(right.providerPlayerId));
+}
+
+function assessFeatureReadiness(snapshots: ExperimentSnapshot[], clubChanges: number, incompleteClubObservations: number): HistoricalFeatureReadiness {
+  const earlier = snapshots.find((snapshot) => snapshot.label === "A");
+  const later = snapshots.find((snapshot) => snapshot.label === "B");
+  return {
+    productionFeaturesCreated: false,
+    experimentalSnapshotsEligibleForProductionTraining: false,
+    fields: FEATURE_FIELDS.map((field) => featureField(field, snapshots, earlier, later)),
+    historicalClubMembershipRisk: `${clubChanges} club assignments differ on both snapshots. ${incompleteClubObservations} shared players have a club or loan id on only one snapshot, so that difference stays a missing observation. No dated membership covers those ids. A statistic on the row is not split by club, and the later club is not evidence of membership at the earlier cutoff.`,
+  };
+}
+
+function recordedIdentifierChange(before: string | null, after: string | null): boolean {
+  return before !== null && after !== null && before !== after;
+}
+
+function incompleteClubAssignments(snapshots: ExperimentSnapshot[]): number {
+  const earlier = snapshots.find((snapshot) => snapshot.label === "A");
+  const later = snapshots.find((snapshot) => snapshot.label === "B");
+  if (!earlier || !later) {
+    return 0;
+  }
+  const laterById = new Map(later.players.map((player) => [player.externalPlayerId, player]));
+  let incomplete = 0;
+  for (const player of earlier.players) {
+    const match = laterById.get(player.externalPlayerId);
+    if (!match) {
+      continue;
+    }
+    const clubIncomplete = (player.clubTeamId === null) !== (match.clubTeamId === null);
+    const loanIncomplete = (player.loanTeamId === null) !== (match.loanTeamId === null);
+    if (clubIncomplete || loanIncomplete) {
+      incomplete += 1;
+    }
+  }
+  return incomplete;
+}
+
+function featureField(
+  field: (typeof FEATURE_FIELDS)[number],
+  snapshots: ExperimentSnapshot[],
+  earlier: ExperimentSnapshot | undefined,
+  later: ExperimentSnapshot | undefined,
+): HistoricalFeatureFieldReadiness {
+  const values = snapshots.flatMap((snapshot) => snapshot.players.map((player) => player[field]));
+  const missingObservations = values.filter((value) => value === null).length;
+  const chronologicalInconsistencies = field === "lastMatchAt"
+    ? lastMatchInconsistencies(snapshots, earlier, later)
+    : cumulativeDecreases(field, earlier, later);
+  const coverage = missingObservations === 0 ? "COMPLETE" : "MISSING_OBSERVATIONS";
+  return {
+    field,
+    observations: values.length - missingObservations,
+    missingObservations,
+    coverage,
+    chronologicalInconsistencies,
+    additionalValidationRequired: true,
+    productionTrainingEligible: false,
+    note: featureNote(field, coverage, missingObservations, chronologicalInconsistencies),
+  };
+}
+
+function featureNote(
+  field: string,
+  coverage: "COMPLETE" | "MISSING_OBSERVATIONS",
+  missingObservations: number,
+  chronologicalInconsistencies: number,
+): string {
+  const coverageNote = coverage === "COMPLETE"
+    ? "Every loaded row has a value."
+    : `${missingObservations} loaded rows have no value. Null stays null.`;
+  const chronologyNote = chronologicalInconsistencies === 0
+    ? "No paired decrease, future last-match timestamp, or invalid timestamp was counted for this field."
+    : `${chronologicalInconsistencies} chronological inconsistencies were counted. They are not relabeled as corrections.`;
+  return `${field}: ${coverageNote} ${chronologyNote} Player-match evidence and a publication time are still required.`;
+}
+
+function cumulativeDecreases(
+  field: Exclude<(typeof FEATURE_FIELDS)[number], "lastMatchAt">,
+  earlier: ExperimentSnapshot | undefined,
+  later: ExperimentSnapshot | undefined,
+): number {
+  if (!earlier || !later) {
+    return 0;
+  }
+  const laterById = new Map(later.players.map((player) => [player.externalPlayerId, player]));
+  let decreases = 0;
+  for (const player of earlier.players) {
+    const match = laterById.get(player.externalPlayerId);
+    if (!match) {
+      continue;
+    }
+    const before = player[field];
+    const after = match[field];
+    if (before !== null && after !== null && after < before) {
+      decreases += 1;
+    }
+  }
+  return decreases;
+}
+
+function lastMatchInconsistencies(
+  snapshots: ExperimentSnapshot[],
+  earlier: ExperimentSnapshot | undefined,
+  later: ExperimentSnapshot | undefined,
+): number {
+  let inconsistencies = 0;
+  for (const snapshot of snapshots) {
+    const cutoff = snapshot.requestedCutoff ? Date.parse(snapshot.requestedCutoff) : null;
+    for (const player of snapshot.players) {
+      if (player.lastMatchTimestampInvalid) {
+        inconsistencies += 1;
+        continue;
+      }
+      if (player.lastMatchAt && cutoff !== null && Date.parse(player.lastMatchAt) > cutoff) {
+        inconsistencies += 1;
+      }
+    }
+  }
+  if (earlier && later) {
+    const laterById = new Map(later.players.map((player) => [player.externalPlayerId, player]));
+    for (const player of earlier.players) {
+      const match = laterById.get(player.externalPlayerId);
+      if (player.lastMatchAt && match?.lastMatchAt && Date.parse(match.lastMatchAt) < Date.parse(player.lastMatchAt)) {
+        inconsistencies += 1;
+      }
+    }
+  }
+  return inconsistencies;
 }
