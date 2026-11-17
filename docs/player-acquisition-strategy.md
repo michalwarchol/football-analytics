@@ -91,7 +91,7 @@ The plan starts at 2026-11-17 00:00 UTC. 500 stored fixtures already have a pred
 | Weekly | 139 | 139 | 473 | 946 | 17.1 | 74.4 | 6.8 days |
 | Fixture-aware | 210 | 210 | 709 | 1,418 | 25.6 | 111.5 | 0.4 day |
 
-The minimum is page 1 for every scheduled league. Later pages are skipped when that checksum matches the stored page. The change rate is unknown, so the ceiling is the number that a future budget must cover. The recommended prospective frequency is also one refresh before each matchday. It covers every remaining cutoff, stays inside 7 days, and does not refresh a league in a week with no match. Weekly is close in cost and older. Daily and fixture-aware buy freshness with several times the requests.
+The Minimum requests column in the table above was calculated by skipping later pages when page 1 matched a stored checksum. That assumption is withdrawn. A matching checksum for page 1 does not show that later pages are unchanged, and FootyStats has not provided a trustworthy whole-snapshot version. The budget to plan against is the Ceiling requests column. A later run of the strategy command sets the minimum equal to that ceiling. The recommended prospective frequency is still one refresh before each matchday. It covers every remaining cutoff, stays inside 7 days, and does not refresh a league in a week with no match. Weekly is close in cost and older. Daily and fixture-aware buy freshness with several times the requests.
 
 A future run needs its own `--execute`, an explicit league list, and `--budget` equal to that run's ceiling. The HTTP cap is twice the budget when retries are pinned at one. This command does not implement that run.
 
@@ -126,4 +126,4 @@ A null input stays null. A zero denominator stays null. A player with an unresol
 
 ## Phase 5.3B.2C
 
-Implement those six features, with home, away, and difference, as an offline matrix. Test the null rules on the stored research rows. Do not train, do not call FootyStats, and do not enable the features in production. The paid matchday pilot for Premier League 2021/2022–2023/2024 is a separate authorization: 548 successful requests and an HTTP cap of 1,096.
+The offline matrix is built with `pnpm data:players:features`. It does not train, does not call FootyStats, and does not enable the features in production. The calculation and the coverage result are in [player feature engineering](player-feature-engineering.md). The paid matchday pilot for Premier League 2021/2022–2023/2024 remains a separate authorization: 548 successful requests and an HTTP cap of 1,096. The current exploratory coverage does not justify that collection.

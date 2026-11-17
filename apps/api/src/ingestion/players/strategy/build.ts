@@ -410,7 +410,7 @@ const EXECUTION_PLAN = [
   "Do not set historicalSnapshots to true.",
   "A future refresh requires a separate command, --execute, an explicit league and season list, and --budget equal to that run's ceiling of successful requests.",
   "The HTTP cap is twice that budget when retries are pinned at one. The configured maxRetries of 3 is not the cap.",
-  "Request page 1 first. When its checksum matches the stored page, do not request the later pages.",
+  "Request every required page. A matching checksum on page 1 does not show that later pages are unchanged, and this plan does not skip them on that basis.",
   "A completed page is not requested again for the same checksum. A changed checksum is a new immutable raw row.",
   "A postponed or rescheduled kickoff invalidates the previous plan. Build the plan again from the stored kickoff. Do not reuse the old cutoff.",
   "Weeks with no remaining prediction cutoff are not refreshed.",

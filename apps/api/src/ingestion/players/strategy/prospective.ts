@@ -38,7 +38,9 @@ export interface ProspectivePlan {
   ceilingRequestsPerWeek: number | null;
   ceilingRequestsPerMonth: number | null;
   authorized: false;
-  skipsUnchangedLaterPages: true;
+  /** A page-1 checksum is not evidence that later pages are unchanged. */
+  skipsUnchangedLaterPages: false;
+  pageOneChecksumProvesLaterPagesUnchanged: false;
   note: string;
   perLeague: Array<{ competitionKey: string; refreshes: number; ceilingSuccessfulRequests: number; uncoveredRemainingFixtures: number }>;
 }
@@ -77,14 +79,15 @@ export function planProspective(input: {
     uncoveredRemainingFixtures: parts.reduce((sum, part) => sum + part.uncoveredRemainingFixtures, 0),
     maximumAgeDays: ages.length === 0 ? null : round2(Math.max(...ages)),
     postponedRemaining: parts.reduce((sum, part) => sum + part.postponedRemaining, 0),
-    minimumSuccessfulRequests: parts.reduce((sum, part) => sum + part.minimumSuccessfulRequests, 0),
+    minimumSuccessfulRequests: ceiling,
     ceilingSuccessfulRequests: ceiling,
     maximumHttpAttemptsAtOneRetry: ceiling * (1 + RETRIES_PER_NEW_PAGE),
     ceilingRequestsPerWeek: round2(ceiling / (horizonDays / 7)),
     ceilingRequestsPerMonth: round2(ceiling / (horizonDays / 30.4375)),
     authorized: false,
-    skipsUnchangedLaterPages: true,
-    note: "Each league is scheduled from its own fixtures. A league with no remaining cutoff is not requested. The ceiling fetches every required page of a scheduled league. The minimum fetches page 1 only and stops when that checksum matches the stored page. The change rate is not known. A postponed fixture uses its stored kickoff. A later reschedule needs a new authorization.",
+    skipsUnchangedLaterPages: false,
+    pageOneChecksumProvesLaterPagesUnchanged: false,
+    note: "Each league is scheduled from its own fixtures. A league with no remaining cutoff is not requested. The request count is the full page ceiling. A matching checksum for page 1 does not show that later pages are unchanged, so later pages are still required. A postponed fixture uses its stored kickoff. A later reschedule needs a new authorization.",
     perLeague: parts.map((part, index) => ({
       competitionKey: leagues[index]?.competitionKey ?? "unscoped",
       refreshes: part.refreshes,
@@ -128,9 +131,7 @@ function planLeague(input: {
   const blankWeeks = blankIsoWeeks(asOf, horizonEnd, remaining.map((row) => row.fixture));
   const blankWeekKeys = new Set(blankWeeks);
   const refreshesDuringBlankWeeks = instants.filter((instant) => blankWeekKeys.has(weekKey(parseInstant(instant)))).length;
-  const leagues = input.pageCeilings.length;
   const ceilingPages = input.pageCeilings.reduce((sum, league) => sum + league.pages, 0);
-  const minimum = instants.length * leagues;
   const ceiling = instants.length * ceilingPages;
   const horizonDays = Math.max((horizonEnd - asOf) / DAY_MS, 1);
   return {
@@ -145,14 +146,15 @@ function planLeague(input: {
     uncoveredRemainingFixtures: remaining.length - covered,
     maximumAgeDays: selectedAges.length === 0 ? null : round2(Math.max(...selectedAges)),
     postponedRemaining: remaining.filter((row) => row.fixture.status === "POSTPONED").length,
-    minimumSuccessfulRequests: minimum,
+    minimumSuccessfulRequests: ceiling,
     ceilingSuccessfulRequests: ceiling,
     maximumHttpAttemptsAtOneRetry: ceiling * (1 + RETRIES_PER_NEW_PAGE),
     ceilingRequestsPerWeek: round2(ceiling / (horizonDays / 7)),
     ceilingRequestsPerMonth: round2(ceiling / (horizonDays / 30.4375)),
     authorized: false,
-    skipsUnchangedLaterPages: true,
-    note: "League plan before aggregation.",
+    skipsUnchangedLaterPages: false,
+    pageOneChecksumProvesLaterPagesUnchanged: false,
+    note: "League plan before aggregation. Later pages are included because a page 1 checksum is not a whole-snapshot version.",
     perLeague: [],
   };
 }
