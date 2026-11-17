@@ -22,7 +22,7 @@ The same season has no `PlayerMatchStatistics` rows, no dated player memberships
 
 No command fabricates `publishedAt`. A reconstructed snapshot does not become a contemporaneous observation because its totals moved or because `last_match_timestamp` is before the cutoff. Prospective predictions stay immutable.
 
-The research directory `services/ml/artifacts/player_data/research/premier-league-2022-2023` is a proposal. It has not been created, and the training pipeline does not read it.
+The research directory `services/ml/artifacts/player_data/research/` is produced by the offline builder described in [historical player research dataset](historical-player-research-dataset.md). The training pipeline does not read it.
 
 ## Acquisition
 
@@ -94,4 +94,4 @@ Appearances, minutes, goals, assists, yellow cards, red cards, clean sheets, and
 
 Keep `xgboost_c` and the Elo model unchanged. The completed pages show that `max_time` changes the returned population and many cumulative totals, and they still do not show when the provider published those totals. Production features require a publication time strictly before kickoff. Prospective player features, if added later, come from observations collected before kickoff rather than from these reconstructed season totals.
 
-The next architecture step is a separate research dataset for these seven files. It should keep the raw responses immutable, store one row per provider player, cutoff, and page checksum, and leave `PlayerSeasonStatistics`, prospective predictions, and both models unread. That dataset is not authorized by this comparison.
+The offline research dataset for the stored pages is built with `pnpm data:players:research-dataset`. It keeps the raw responses immutable, stores one row per provider player and cutoff, and does not read or write `PlayerSeasonStatistics`, prospective predictions, or either model. A valid research file is not training data. See [historical player research dataset](historical-player-research-dataset.md).

@@ -44,6 +44,7 @@
     "data:players:coverage": "pnpm --filter @football-analytics/api players:coverage",
     "data:players:inspect": "pnpm --filter @football-analytics/api players:inspect",
     "data:players:max-time": "pnpm --filter @football-analytics/api players:max-time",
+    "data:players:research-dataset": "pnpm --filter @football-analytics/api players:research-dataset",
     "ml:dataset:build:cross-competition": "uv run --directory services/ml python -m football_analytics_ml.cli.build_cross_competition_dataset",
     "ml:models:train:context": "uv run --directory services/ml python -m football_analytics_ml.cli.train_context_models",
     "ml:models:ablation": "uv run --directory services/ml python -m football_analytics_ml.cli.ablation_report",
