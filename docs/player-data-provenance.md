@@ -87,6 +87,10 @@ A last-match time at or before the cutoff shows that the returned totals exclude
 
 `pnpm data:players:research-dataset` writes an isolated dataset under `services/ml/artifacts/player_data/research/`. A reconstructed file stays `RECONSTRUCTED_HISTORICAL_SNAPSHOT`. A chronological check does not promote it to `CHRONOLOGICALLY_VALIDATED_RECONSTRUCTION` or `VERIFIED_CONTEMPORANEOUS_OBSERVATION`. The stored current observation from 2026-11-09 stays `CURRENT_OBSERVATION` in the production tables and is not copied. The builder does not set `publishedAt` and does not call FootyStats. Details are in [historical player research dataset](historical-player-research-dataset.md).
 
+## Prospective research label
+
+`playerSnapshotUsableBeforeCutoff` still rejects a current observation when `publishedAt` is null. That production rule is unchanged. A separate research check may accept a prospective observation when every required page was checksummed and received strictly before the prediction cutoff, `lastMatchAt` is present and not after the cutoff, and the snapshot is inside the freshness threshold. The observation time is the latest page clock. An earlier page does not cover a page that arrived later. `requestedCutoff` is not that clock, and `publishedAt` is not invented. A reconstructed historical file is not relabeled. The check lives in `apps/api/src/ingestion/players/strategy/provenance-policy.ts` and does not write player rows. See [player acquisition strategy](player-acquisition-strategy.md).
+
 ## Availability
 
 `PlayerAvailability` can store a provider status, a normalized status, `observedAt`, and a separate `publishedAt`. The mapper accepts strings such as `injured`, `out injured`, `suspended`, and `doubtful`. An unknown string stays `UNKNOWN` with the provider text preserved. No row is created because a player is missing from a feed or because the player did not start the previous match. This phase does not insert injury rows.

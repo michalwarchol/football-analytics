@@ -34,7 +34,8 @@
     "players:coverage": "tsx src/cli/players.ts coverage",
     "players:inspect": "tsx src/cli/players.ts inspect",
     "players:max-time": "tsx src/cli/max-time-experiment.ts",
-    "players:research-dataset": "tsx src/cli/player-research-dataset.ts"
+    "players:research-dataset": "tsx src/cli/player-research-dataset.ts",
+    "players:acquisition-strategy": "tsx src/cli/player-acquisition-strategy.ts"
   },
   "dependencies": {
     "@football-analytics/database": "workspace:*",
