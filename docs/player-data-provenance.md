@@ -83,6 +83,10 @@ These four labels are how the experiment report describes trust. Only the first 
 
 A last-match time at or before the cutoff shows that the returned totals exclude later matches. It does not show that the provider published those totals before the cutoff. `published_before_cutoff` stays `UNVERIFIED` without a provider publication time. Players absent from a loaded page are not treated as missing from the season. The report is `services/ml/artifacts/player_data/reports/max-time-validation.json` and the matching Markdown file. These files are not training data, and this command does not change the XGBoost or Elo models.
 
+## Research dataset
+
+`pnpm data:players:research-dataset` writes an isolated dataset under `services/ml/artifacts/player_data/research/`. A reconstructed file stays `RECONSTRUCTED_HISTORICAL_SNAPSHOT`. A chronological check does not promote it to `CHRONOLOGICALLY_VALIDATED_RECONSTRUCTION` or `VERIFIED_CONTEMPORANEOUS_OBSERVATION`. The stored current observation from 2026-11-09 stays `CURRENT_OBSERVATION` in the production tables and is not copied. The builder does not set `publishedAt` and does not call FootyStats. Details are in [historical player research dataset](historical-player-research-dataset.md).
+
 ## Availability
 
 `PlayerAvailability` can store a provider status, a normalized status, `observedAt`, and a separate `publishedAt`. The mapper accepts strings such as `injured`, `out injured`, `suspended`, and `doubtful`. An unknown string stays `UNKNOWN` with the provider text preserved. No row is created because a player is missing from a feed or because the player did not start the previous match. This phase does not insert injury rows.

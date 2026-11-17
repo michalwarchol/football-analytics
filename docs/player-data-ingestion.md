@@ -39,7 +39,7 @@ pnpm data:players:max-time
 pnpm data:players:max-time -- --execute
 ```
 
-`data:players:max-time` is a separate dry-run. It does not enable `historicalSnapshots` and it does not call FootyStats unless `--execute` is present. The budget and the report are described in [player data provenance](player-data-provenance.md).
+`data:players:max-time` is a separate dry-run. It does not enable `historicalSnapshots` and it does not call FootyStats unless `--execute` is present. The budget and the report are described in [player data provenance](player-data-provenance.md). `data:players:research-dataset` reads those stored responses and writes an isolated research dataset. It has no execute mode and it does not call FootyStats. See [historical player research dataset](historical-player-research-dataset.md).
 
 `plan`, `health`, `inspect`, and `coverage` do not call FootyStats and do not write player rows. `sync` without `--execute` is a dry run. Extra pnpm arguments go after `--`.
 
