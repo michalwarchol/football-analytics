@@ -281,6 +281,10 @@ describe("strategy report boundaries", () => {
     expect(aware.refreshesDuringBlankWeeks).toBe(0);
     expect(aware.uncoveredRemainingFixtures).toBe(0);
     expect(aware.coveredRemainingFixtures).toBe(2);
+    expect(aware.skipsUnchangedLaterPages).toBe(false);
+    expect(aware.pageOneChecksumProvesLaterPagesUnchanged).toBe(false);
+    expect(aware.minimumSuccessfulRequests).toBe(aware.ceilingSuccessfulRequests);
+    expect(aware.note).toContain("later pages are still required");
     const recommendation = recommendProspectiveStrategy([daily, aware]);
     expect(recommendation.id).toBe("FIXTURE_AWARE");
 

@@ -97,3 +97,5 @@ Keep `xgboost_c` and the Elo model unchanged. The completed pages show that `max
 The offline research dataset for the stored pages is built with `pnpm data:players:research-dataset`. It keeps the raw responses immutable, stores one row per provider player and cutoff, and does not read or write `PlayerSeasonStatistics`, prospective predictions, or either model. A valid research file is not training data. See [historical player research dataset](historical-player-research-dataset.md).
 
 `pnpm data:players:acquisition-strategy` then prices later snapshot grids from the stored fixtures. The recommended historical grid is one snapshot before each matchday, and the smallest research pilot is Premier League 2021/2022 through 2023/2024. The catalog of squad-distribution features is described there and is not activated. See [player acquisition strategy](player-acquisition-strategy.md).
+
+`pnpm data:players:features` now calculates the first six squad features from the stored research rows. Strict rows stay null. Exploratory rows are labeled as reconstructed diagnostics and are not training data. See [player feature engineering](player-feature-engineering.md).

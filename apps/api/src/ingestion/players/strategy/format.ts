@@ -125,7 +125,13 @@ export function formatProspective(report: StrategyReport): string {
       `| ${plan.strategyId} | ${plan.refreshes} | ${plan.remainingFixtures} | ${plan.coveredRemainingFixtures} | ${plan.uncoveredRemainingFixtures} | ${cell(plan.maximumAgeDays)} | ${plan.blankIsoWeeksInHorizon} | ${plan.refreshesDuringBlankWeeks} | ${plan.minimumSuccessfulRequests} | ${plan.ceilingSuccessfulRequests} | ${plan.maximumHttpAttemptsAtOneRetry} | ${cell(plan.ceilingRequestsPerWeek)} | ${cell(plan.ceilingRequestsPerMonth)} |`,
     );
   }
-  lines.push("", `Recommended: ${report.recommendedProspectiveStrategy.id}. ${report.recommendedProspectiveStrategy.rule}`, "");
+  lines.push(
+    "",
+    "The minimum request count is the full page ceiling. A matching checksum for page 1 does not establish that later pages are unchanged, so those pages stay in the estimate.",
+    "",
+    `Recommended: ${report.recommendedProspectiveStrategy.id}. ${report.recommendedProspectiveStrategy.rule}`,
+    "",
+  );
   lines.push("Page ceilings:", "");
   for (const ceiling of report.prospectivePageCeilings) {
     lines.push(`- ${ceiling.competitionKey}: ${ceiling.pages} pages (${ceiling.pagesSource}).`);
